@@ -618,6 +618,8 @@ enum AppSetting: String {
     case terminalFont = "terminal_font"
     case terminalLigatures = "terminal_ligatures"
     case codeCacheNotifications = "code_cache_notifications"
+    case keepRunningInBackground = "keep_running_in_background"
+    case keepRunningIndefinitely = "keep_running_indefinitely"
     case parkInBackground = "park_in_background"
     case releaseCodeCacheInBackground = "release_code_cache_in_background"
     case fileCacheBudget = "file_cache_budget"

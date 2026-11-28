@@ -563,6 +563,8 @@ extension ViewController {
             command.state = command.propertyList as? Int == Vcpus.foreground ? .on : .off
         case #selector(toggleKeepScreenAwake(_:)):
             command.state = AppSetting.keepScreenAwake.bool ? .on : .off
+        case #selector(toggleKeepRunning(_:)):
+            command.state = AppSetting.keepRunningInBackground.bool ? .on : .off
         case #selector(setDarkTheme(_:)):
             let id = command.propertyList as? String
             command.state = id == TerminalThemes.selected(for: .dark).id ? .on : .off
@@ -1216,7 +1218,8 @@ extension ViewController {
         case #selector(switchBackend(_:)):
             return free && Backend.current != nil && !Backend.isBusy
         case #selector(setExecutionMode(_:)), #selector(setVcpus(_:)),
-            #selector(toggleKeepScreenAwake(_:)), #selector(confirmRecoveryBoot(_:)),
+            #selector(toggleKeepScreenAwake(_:)), #selector(toggleKeepRunning(_:)),
+            #selector(confirmRecoveryBoot(_:)),
             #selector(compactDisk(_:)):
             return free
         default:
@@ -1539,6 +1542,12 @@ extension ViewController {
     @objc func toggleKeepScreenAwake(_ sender: Any?) {
         AppSetting.keepScreenAwake.set(!AppSetting.keepScreenAwake.bool)
         ScreenAwake.apply()
+    }
+
+    /// Machine > Keep Running in the Background. It takes effect the next time
+    /// tctiSH leaves the foreground.
+    @objc func toggleKeepRunning(_ sender: Any?) {
+        AppSetting.keepRunningInBackground.set(!AppSetting.keepRunningInBackground.bool)
     }
 
     /// Machine > Recovery Boot…: asks, then starts Linux again from nothing.

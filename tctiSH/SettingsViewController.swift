@@ -1494,10 +1494,10 @@ final class SettingsViewController: SettingsListViewController,
     // MARK: The fixed choices
 
     fileprivate static let resumeOptions = [
-        SettingsOption(title: "Save Linux State", value: "persistent_boot"),
+        SettingsOption(title: "Restore Linux State", value: "persistent_boot"),
         SettingsOption(title: "Recovery Boot", value: "recovery_boot"),
         SettingsOption(title: "Boot From Snapshot", value: "snapshot_boot"),
-        SettingsOption(title: "Reboot", value: "clean_boot"),
+        SettingsOption(title: "Clean Reboot", value: "clean_boot"),
     ]
 
     fileprivate static let jitOptions = ExecutionMode.allCases.map {
@@ -1720,8 +1720,26 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
             SettingsSection(
                 header: "In the Background",
                 footer:
-                    "File Cache sets how much recently read file data Linux keeps in memory when your session is saved. Less makes the save smaller and faster and leaves more memory for other apps, but files are slower to read the first time after you come back.\n\nRelease Memory gives Linux's memory back to iOS once your session is saved, so other apps are less likely to be closed to make room. Coming back takes a moment longer. Release Code Cache gives back all of the translated code as well. It's prepared again on return, which means a pause under JIT.\n\nvCPUs and vCPU Cores here apply once your session is saved, while the app runs in the background. With Release Memory on, Linux stops instead, so they don't apply.",
+                    "Keep Running ensures that Linux keeps running after you leave tctiSH. Run Indefinitely avoids the need to confirm you want the activity to continue after some time, but makes it impossible to cancel the task from the activity after a certain point. vCPUs and vCPU cores apply here once your session is saved, only in the background.",
                 rows: [
+                    SettingsRow(
+                        id: "keep-running",
+                        title: "Keep Running",
+                        symbol: "play.circle",
+                        toggle: ToggleValue(
+                            isOn: AppSetting.keepRunningInBackground.bool,
+                            commit: { [weak self] in
+                                AppSetting.keepRunningInBackground.set($0)
+                                self?.reload()
+                            })),
+                    SettingsRow(
+                        id: "keep-running-indefinitely",
+                        title: "Run Indefinitely",
+                        symbol: "infinity",
+                        toggle: ToggleValue(
+                            isOn: AppSetting.keepRunningIndefinitely.bool,
+                            isEnabled: AppSetting.keepRunningInBackground.bool,
+                            commit: { AppSetting.keepRunningIndefinitely.set($0) })),
                     SettingsRow(
                         id: "background-vcpus",
                         title: "vCPUs",
@@ -1736,6 +1754,13 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
                         symbol: "square.grid.2x2",
                         accessory: .disclosure,
                         select: { [weak self] in self?.pushBackgroundVcpuCores() }),
+                ]),
+
+            SettingsSection(
+                header: "On Suspend",
+                footer:
+                    "File Cache sets how much recently read file data Linux keeps when your session is saved. Release Memory gives Linux's memory back to iOS once your session is saved. Release Code Cache additionally gives back all of the translated code that has to be regenerated on resume. With Keep Running on, Release Memory and Release Code Cache wait until it stops.",
+                rows: [
                     SettingsRow(
                         id: "file-cache-budget",
                         title: "File Cache",
@@ -1770,7 +1795,7 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
         push(
             OptionListViewController(
                 title: "On Close",
-                footer: "Persist Linux State picks the session up where you left it. Recovery "
+                footer: "Restore Linux State picks the session up where you left it. Recovery "
                     + "Boot and Clean Reboot both start Linux again from nothing. Boot From Snapshot loads the snapshot named under "
                     + "Storage.",
                 options: SettingsViewController.resumeOptions,
@@ -1783,7 +1808,7 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
             OptionListViewController(
                 title: "Execution Mode",
                 footer:
-                    "JIT is much faster, but needs external support that may not always be available. TCTI is slower, but always works.\n\nAlways JIT waits for JIT when tctiSH opens, and switches to it by itself if it arrives later. The Dynamic modes start with JIT when it can be had at once, and otherwise with TCTI straight away, offering JIT once it can be had (Ask) or switching to it by themselves (Auto); they also offer TCTI, or switch to it, when the code cache needs to grow and JIT's can't. Never JIT always runs with TCTI. A change applies straight away.",
+                    "JIT is much faster, but needs external support. TCTI is slower, but always works.\n\nAlways JIT waits for JIT when tctiSH opens, and switches to it by itself if it arrives later. The Dynamic modes start with JIT when it can be had at once, and otherwise with TCTI straight away, offering JIT once it can be had (Ask) or switching to it by themselves (Auto); they also offer TCTI, or switch to it, when the code cache needs to grow and JIT's can't. Never JIT always runs with TCTI. A change applies straight away.",
                 options: SettingsViewController.jitOptions,
                 selected: { AppSetting.jitMode.string },
                 choose: {

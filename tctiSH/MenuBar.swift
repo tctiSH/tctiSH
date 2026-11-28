@@ -417,9 +417,9 @@ enum MenuBar {
     }
 
     /// Machine: the settings worth changing in a hurry, all of which apply
-    /// straight away; then what starts Linux again or rewrites its disk, each
-    /// of which asks first. No shortcuts, as none of these should be a slip of
-    /// the fingers away.
+    /// straight away; then what keeps the screen awake and Linux running; then
+    /// what starts Linux again or rewrites its disk, each of which asks first.
+    /// No shortcuts, as none of these should be a slip of the fingers away.
     private static var machineElements: [UIMenuElement] {
         let modes = ExecutionMode.allCases.map { mode in
             command(
@@ -441,8 +441,15 @@ enum MenuBar {
                         title: "Execution Mode", image: UIImage(systemName: "bolt"),
                         children: modes),
                     UIMenu(title: "vCPUs", image: UIImage(systemName: "cpu"), children: vcpus),
+                ]),
+            UIMenu(
+                options: .displayInline,
+                children: [
                     command(
                         "Keep Screen Awake", #selector(ViewController.toggleKeepScreenAwake(_:))),
+                    command(
+                        "Keep Running in the Background",
+                        #selector(ViewController.toggleKeepRunning(_:))),
                 ]),
             UIMenu(
                 options: .displayInline,

@@ -130,6 +130,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             "code_cache_mode": CodeCache.defaultMode.rawValue,
             "code_cache_ceiling": CodeCache.autoCeiling,
             "code_cache_notifications": true,
+            "keep_running_in_background": false,
+            "keep_running_indefinitely": false,
             "park_in_background": false,
             "release_code_cache_in_background": false,
             "file_cache_budget": GuestPreparation.defaultFileCacheBudget,
@@ -344,7 +346,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     /// Saves VM state as the app leaves the foreground, once no window is left
-    /// in it.
+    /// foregrounded. With Keep Running on, the machine carries on after the
+    /// save instead of parking; see `KeepRunning`.
     func handleEnteredBackground() {
         // Going back to the background cancels a wait for the save to finish. There is no
         // foreground left to tell, and `handleWillEnterForeground` will wait again.
@@ -352,6 +355,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         away.store(true, ordering: .relaxed)
         Vcpus.enteredBackground()
         GuestPreparation.stopTrimmingWhileIdle()
+
+        // iOS accepts the Keep Running task only while the app still counts as in front, which it
+        // does as the app enters the background. A save running meanwhile sees the task and doesn't
+        // park.
+        let keepingRunning =
+            Self.qemuStarted && parkedTag == nil && KeepRunning.shared.enteredBackground()
 
         // A save still running from an earlier time away asks for background time again: what it
         // had has most likely run out, and without more the OS will suspend it very quickly.
@@ -371,6 +380,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             return ();
         }
 
+        // The save when leaving always triggers, even if the VM stays running.
+        saveOnLeaving()
+        Log.ui.note(keepingRunning ? "backgrounded; keeping the machine running" : "backgrounded")
+    }
+
+    /// Saves the session for the time away, and parks the machine afterwards if
+    /// Release Memory says to and nothing keeps it running. Main thread.
+    private func saveOnLeaving() {
         // Never snapshot a machine that Linux isn't known to be up on, as the invalid snapshot
         // could replace a valid one. Main thread, where the agent updates it.
         guard GuestAgent.shared.isUp else {
@@ -414,6 +431,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Read here rather than on the save's thread, so that a change made while a save is running
         // takes effect at the next one rather than halfway through this one. The code cache only
         // ever goes with the machine's memory: a machine that isn't parked is still running on it.
+        // With Keep Running on too, `save` starts the machine again instead of parking it.
         let parking = AppSetting.parkInBackground.bool
         let releasingCode = parking && AppSetting.releaseCodeCacheInBackground.bool
         let fileCacheBudget = AppSetting.fileCacheBudget.integer
@@ -433,8 +451,25 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                     parkedOn: parked?.tag, codeReleased: parked?.codeReleased ?? false)
             }
         }
+    }
 
-        Log.ui.note("backgrounded")
+    /// Keep Running's task ended while the app is away. The session is saved
+    /// again and parked if configured to, behaving like leaving with Keep
+    /// Running off. A save still running from leaving parks at its end instead,
+    /// as it decides at the last moment. Main thread.
+    func keepRunningEnded() {
+        guard away.load(ordering: .relaxed) else { return }
+
+        // The task's background time is going, so the save needs its own.
+        if saving {
+            Log.ui.note("keep running: ended while away, mid-save")
+            holdForRunningSave()
+            return
+        }
+        guard !unparking, parkedTag == nil else { return }
+
+        Log.ui.note("keep running: ended while away; saving again")
+        saveOnLeaving()
     }
 
     /// Saves the session and, if asked and still away, parks the machine, and
@@ -453,8 +488,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
 
         // Decided at the last moment. Coming back mid-save means someone is waiting for the
-        // terminal, and parking would only make them wait for a load as well.
-        guard away.load(ordering: .relaxed) else {
+        // terminal, and parking would only make them wait for a load as well. Keep Running, started
+        // or still going, means the machine is to carry on.
+        guard away.load(ordering: .relaxed), !KeepRunning.shared.isKeepingRunning else {
             qemu.continueStopped()
             return nil
         }
@@ -485,6 +521,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         beginBoot()
 
         away.store(false, ordering: .relaxed)
+        KeepRunning.shared.willEnterForeground()
         Vcpus.willEnterForeground()
         GuestPreparation.startTrimmingWhileIdle()
 
@@ -737,7 +774,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Away again before the load finished. It's running now, so it gets saved (and parked)
         // again, as if it had just been backgrounded.
         if away.load(ordering: .relaxed) {
-            handleEnteredBackground()
+            saveOnLeaving()
             return
         }
 
