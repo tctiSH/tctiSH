@@ -124,6 +124,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             "attempting_boot": false,
             "jit_mode": ExecutionMode.dynamicAuto.rawValue,
             "flush_jit_buffers": false,
+            "loopback_pinned": false,
+            "loopback_pinned_address": "",
             "rcg": true,
             "images": default_images,
             "memory": "1G",

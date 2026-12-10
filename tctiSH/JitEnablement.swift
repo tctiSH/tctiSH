@@ -46,12 +46,12 @@ enum JitEnablement {
             /// A quick action asked for this one launch to run without it.
             case declinedForThisLaunch
 
-            /// No loopback VPN tunnel, so no way to reach a debugger.
+            /// No loopback, so no way to reach a debugger.
             case noTunnel
 
-            /// The loopback VPN is up, but the device's end of the tunnel
-            /// refused it or never answered. Unlike `noTunnel`, something set
-            /// up is not working, so it is said out loud in both modes.
+            /// A tunnel known to be the loopback is up, but the device isn't
+            /// answering through it. Unlike `noTunnel`, something set up is not
+            /// working, so it is said out loud in both modes.
             case tunnelNotAnswering
 
             /// Nothing at `JitPairingFile.url`.
@@ -68,9 +68,9 @@ enum JitEnablement {
                 switch self {
                 case .disabledInSettings: return "JIT is turned off in settings"
                 case .declinedForThisLaunch: return "a quick action asked for a JITless launch"
-                case .noTunnel: return "no loopback VPN tunnel"
+                case .noTunnel: return "no loopback"
                 case .tunnelNotAnswering:
-                    return "the loopback VPN is up, but nothing answered at "
+                    return "the loopback is up, but the device didn't answer at "
                         + "\(TunnelProbe.defaultAddress):\(TunnelProbe.defaultPort)"
                 case .noPairingFile: return "no pairing file at \(JitPairingFile.url.path)"
                 case .attachTimedOut:
@@ -311,12 +311,14 @@ enum JitEnablement {
 
     /// Whether to offer a pairing file this launch.
     ///
-    /// Whenever a loopback VPN is set up, answering or not: someone who has
-    /// gone that far wants JIT, and will need the file once the tunnel works
-    /// whatever is wrong with it now. Without one there is nothing to suggest
-    /// they want JIT at all, and the offer would just be noise.
+    /// Whenever a loopback is up, answering or not: someone who has gone that
+    /// far wants JIT, and will need the file once the loopback works whatever
+    /// is wrong with it now. A loopback that doesn't answer counts only if its
+    /// tunnel is known to be the loopback (see `TunnelProbeResult`). Without
+    /// one there is nothing to suggest they want JIT at all, and the offer
+    /// would be noise.
     private static func wantsPairingFile(_ tunnel: TunnelProbeResult) -> Bool {
-        tunnel.interfaceIsUp && !JitPairingFile.exists
+        tunnel.loopbackIsUp && !JitPairingFile.exists
     }
 
     /// Asks the helper to attach, and waits for it to land.

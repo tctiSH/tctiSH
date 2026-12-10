@@ -110,7 +110,7 @@ enum DdiPreparation {
             // Asked every launch rather than remembered. An image-mounter DDI is gone after a
             // reboot, but a cryptex DDI stays installed and cryptexd grafts it again at boot once
             // the device is first unlocked, so it's often there before we've done anything.
-            if try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopbackVPN) {
+            if try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback) {
                 Log.network.note("ddi: already mounted; nothing to do")
                 return .ready
             }
@@ -128,7 +128,7 @@ enum DdiPreparation {
             var lastDrawn = -1.0
 
             try StikJIT.mountDDI(
-                pairingFile: pairingFile, configuration: .loopbackVPN, paths: paths
+                pairingFile: pairingFile, configuration: .loopback, paths: paths
             ) { fraction in
                 if fraction - lastLogged >= 0.2 || fraction >= 1 {
                     lastLogged = fraction
@@ -142,7 +142,7 @@ enum DdiPreparation {
 
             Log.network.note("ddi: mounted")
 
-            guard try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopbackVPN)
+            guard try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback)
             else {
                 return .failed("the image mounted but the device doesn't see it")
             }
@@ -165,7 +165,7 @@ enum DdiPreparation {
         // Checked up front because StikJIT's failure without it is an RSD tunnel error that doesn't
         // say what's missing.
         guard TunnelProbe.probeAndReport().isAvailable else {
-            return .failed("The loopback VPN isn't connected. Turn it on and try again.")
+            return .failed("The loopback isn't connected. Turn it on and try again.")
         }
 
         let pairingFile: URL
@@ -181,7 +181,7 @@ enum DdiPreparation {
         let removal: DDIRemoval
 
         do {
-            removal = try StikJIT.removeDDIs(pairingFile: pairingFile, configuration: .loopbackVPN)
+            removal = try StikJIT.removeDDIs(pairingFile: pairingFile, configuration: .loopback)
         } catch {
             // Only thrown when the device couldn't be reached, so nothing was removed.
             Log.network.note("ddi: removing failed -- \(error.localizedDescription)")
@@ -251,7 +251,7 @@ enum DdiPreparation {
         let pairingFile = try stage(pairingData, as: "ddi-status-pairing")
         defer { try? FileManager.default.removeItem(at: pairingFile) }
 
-        return try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopbackVPN)
+        return try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback)
     }
 
     /// How much of the DDI is downloaded.

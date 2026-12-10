@@ -50,6 +50,9 @@ private struct EditableValue {
     /// such as a disk file.
     var capitalization: UITextAutocapitalizationType = .none
 
+    /// The keyboard for it, such as one with numbers and dots for an address.
+    var keyboard: UIKeyboardType = .default
+
     /// Called on every keystroke, so the setting is never left unsaved.
     var commit: (String) -> Void
 }
@@ -632,6 +635,7 @@ class SettingsListViewController: UIViewController, UICollectionViewDelegate {
         // and smart quotes would break a command's quoting.
         field.autocorrectionType = .no
         field.autocapitalizationType = editable.capitalization
+        field.keyboardType = editable.keyboard
         field.spellCheckingType = .no
         field.smartQuotesType = .no
         field.smartDashesType = .no
@@ -1694,7 +1698,7 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
             SettingsSection(
                 header: "JIT",
                 footer:
-                    "Execution Mode decides when tctiSH runs Linux with JIT, which is much faster, and when with TCTI, which always works. Flush JIT Buffers gives JIT's memory back while running with TCTI, requiring the loopback when returning to JIT but saving memory.",
+                    "Execution Mode decides when tctiSH runs Linux with JIT, which is much faster, and when with TCTI, which always works. Flush JIT Buffers gives JIT's memory back while running with TCTI, requiring the loopback when returning to JIT but saving memory. Loopback controls how the app finds the loopback tunnel it needs for JIT.",
                 rows: [
                     SettingsRow(
                         id: "jit",
@@ -1714,7 +1718,14 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
                             commit: {
                                 AppSetting.flushJitBuffers.set($0)
                                 Backend.flushSettingChanged()
-                            }))
+                            })),
+                    SettingsRow(
+                        id: "loopback",
+                        title: "Loopback",
+                        detail: LoopbackSettingsViewController.summary,
+                        symbol: "arrow.uturn.backward.circle",
+                        accessory: .disclosure,
+                        select: { [weak self] in self?.push(LoopbackSettingsViewController()) }),
                 ]),
 
             SettingsSection(
@@ -1861,6 +1872,135 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
                 options: CoreClass.allCases.map { SettingsOption(title: $0.title, value: $0) },
                 selected: { Vcpus.backgroundCores },
                 choose: { Vcpus.backgroundCores = $0 }))
+    }
+}
+
+// MARK: - Loopback
+
+/// Settings for the loopback, the tunnel JIT reaches the device through: which
+/// tunnel it is.
+private final class LoopbackSettingsViewController: SettingsListViewController {
+
+    /// What the row on the Virtual Machine page says.
+    static var summary: String {
+        if let pinned = TunnelProbe.pinnedInterfaceAddress { return pinned }
+        return AppSetting.loopbackPinned.bool ? "No Valid Address" : "Any Tunnel"
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        title = "Loopback"
+        navigationItem.largeTitleDisplayMode = .never
+
+        // The loopback is turned on in another app, so coming back from it should show its tunnel.
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, viewIfLoaded?.window != nil else { return }
+                reload()
+            })
+    }
+
+    fileprivate override func buildSections() -> [SettingsSection] {
+        let isPinned = AppSetting.loopbackPinned.bool
+        let pinned = TunnelProbe.pinnedInterfaceAddress
+
+        var interfaceRows = [
+            SettingsRow(
+                id: "loopback-pinned",
+                title: "Pinned Interface",
+                symbol: "pin",
+                toggle: ToggleValue(
+                    isOn: isPinned,
+                    commit: { [weak self] isOn in
+                        self?.change { AppSetting.loopbackPinned.set(isOn) }
+                    }))
+        ]
+        if isPinned {
+            interfaceRows.append(
+                SettingsRow(
+                    id: "loopback-pinned-address",
+                    title: "Address",
+                    symbol: "number",
+                    editable: EditableValue(
+                        text: AppSetting.loopbackPinnedAddress.string,
+                        placeholder: "IPv4 address",
+                        keyboard: .numbersAndPunctuation,
+                        commit: { [weak self] text in self?.addressTyped(text) })))
+
+            // A row of its own rather than the footer: a changed footer reloads its section, which
+            // would take the keyboard away from the address mid-word.
+            if pinned == nil {
+                let text = AppSetting.loopbackPinnedAddress.string
+                interfaceRows.append(
+                    SettingsRow(
+                        id: "loopback-pinned-invalid",
+                        title: "Using Any Tunnel",
+                        detail: text.trimmingCharacters(in: .whitespaces).isEmpty
+                            ? "No address" : "Not an IPv4 address",
+                        symbol: "exclamationmark.triangle"))
+            }
+        }
+
+        let tunnels = TunnelProbe.candidateInterfaces()
+        let tunnelRows =
+            tunnels.isEmpty
+            ? [SettingsRow(id: "no-tunnels", title: "None")]
+            : tunnels.map { tunnel in
+                SettingsRow(
+                    // Both parts, as a tunnel can have more than one address.
+                    id: "tunnel-\(tunnel.name)-\(tunnel.address)",
+                    title: tunnel.address,
+                    detail: tunnel.name,
+                    accessory: .option(chosen: tunnel.address == pinned),
+                    select: { [weak self] in
+                        self?.change {
+                            AppSetting.loopbackPinnedAddress.set(tunnel.address)
+                            AppSetting.loopbackPinned.set(true)
+                        }
+                    })
+            }
+
+        return [
+            SettingsSection(
+                header: "Interface",
+                footer:
+                    "With Pinned Interface off, tctiSH tries to connect on any tunnel which can slightly delay launch. With it on, tctiSH looks only for the tunnel at that address.",
+                rows: interfaceRows),
+
+            SettingsSection(
+                header: "Tunnels Up Now",
+                footer:
+                    "JIT reaches this device's debugging service at \(TunnelProbe.defaultAddress) through loopback: a tunnel that sends that address straight back to this device. Tap a tunnel to pin it.",
+                rows: tunnelRows),
+        ]
+    }
+
+    /// Makes a change to the pinning from a switch or a tap, and has JIT looked
+    /// for again with it.
+    ///
+    /// Editing ends first: a field being typed into is left alone by
+    /// `reload()`, so it would keep the old text and write it back at the next
+    /// keystroke.
+    private func change(_ apply: () -> Void) {
+        view.endEditing(true)
+        apply()
+        reload()
+        Backend.conditionsMayHaveChanged()
+    }
+
+    /// Saves the address as it is typed. JIT is looked for again only when the
+    /// address in use changes, not at every keystroke.
+    private func addressTyped(_ text: String) {
+        let before = TunnelProbe.pinnedInterfaceAddress
+        AppSetting.loopbackPinnedAddress.set(text)
+        reload()
+
+        if TunnelProbe.pinnedInterfaceAddress != before {
+            Backend.conditionsMayHaveChanged()
+        }
     }
 }
 
@@ -2961,7 +3101,7 @@ extension UIViewController {
     ) {
         let message =
             target == .native
-            ? "Linux carries on where it is. Preparing JIT can pause tctiSH for a moment, and it needs the loopback VPN."
+            ? "Linux carries on where it is. Preparing JIT can pause tctiSH for a moment, and it needs the loopback."
             : "Linux carries on where it is, more slowly."
 
         let alert = UIAlertController(
@@ -3405,14 +3545,14 @@ private final class JitStatusViewController: SettingsListViewController {
 
             SettingsSection(
                 header: "Requirements",
-                footer: "JIT needs the loopback VPN for a tunnel to the device, the pairing file "
+                footer: "JIT needs the loopback for a tunnel to the device, the pairing file "
                     + "to authenticate it, and a mounted DDI for the debugger.",
                 rows: [
                     SettingsRow(
                         id: "txm", title: "TXM", detail: TxmPresence.current.description.capitalized
                     ),
                     SettingsRow(
-                        id: "tunnel", title: "Loopback VPN", detail: checks?.tunnel ?? "Checking…"),
+                        id: "tunnel", title: "Loopback", detail: checks?.tunnel ?? "Checking…"),
                     SettingsRow(
                         id: "pairing",
                         title: "Pairing File",

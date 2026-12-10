@@ -21,10 +21,10 @@ app, and many performance improvements for this use-case.
   same. TCTI provides performance that is almost always within one order of magnitude of TCG's
   standard JIT, but the gap is usually even smaller than that.
 - **Optional JIT:** The app also supports running with JIT for near-native performance in many
-  scenarios. With a loopback VPN such as [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN)
-  running on device, the app can use [StikJIT](https://github.com/StikDebug/StikJIT) to enable JIT
-  without needing an additional program. It does need an RRPairing file to do this, but on iOS 27 it
-  can generate that file on-device, without the support of a computer.
+  scenarios. With a loopback tunnel available, the app can use
+  [StikJIT](https://github.com/StikDebug/StikJIT) to enable JIT directly. It does need an RRPairing
+  file to do this, but on iOS 27 the app can generate that file on-device without the support of an
+  additional computer.
 
 The roadmap for tctiSH is big, containing a mixture of performance improvements, UX improvements,
 and new features. Fundamentally, the goal is to make it the best place to run linux programs of all
@@ -106,11 +106,10 @@ basic tools installed. How you use this is beyond the scope of this document.
 
 ### Setting Up JIT
 
-To set up JIT mode for tctiSH you first need to download a loopback VPN. We recommend using
-[LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN) as it is what the app is developed alongside.
-You can get JIT working as follows:
+To set up JIT mode for tctiSH you first need a loopback tunnel provider: a [setup](#loopback) that
+sends traffic for `10.7.0.1` straight back to the device. You can get JIT working as follows:
 
-1. Install and activate your loopback VPN.
+1. Install and activate your loopback tunnel.
 2. Launch tctiSH.
 3. It will detect the tunnel and ask you to provide a pairing:
 
@@ -123,13 +122,13 @@ You can get JIT working as follows:
 4. Once tctiSH has your pairing file, it switches to JIT by itself (or offers if configured to), and
    the session you have carries on, just faster.
 
-How tctiSH moves between JIT and TCTI is up to you, and you can configure it in Settings > JIT >
-Execution Mode:
+How tctiSH moves between JIT and TCTI is up to you, and you can configure it in Settings > Virtual
+Machine > Execution Mode:
 
-- **Dynamic (Auto)**, the default, starts with JIT if it is available (the loopback VPN is up and
-  tctiSH has your pairing file), and otherwise launches TCTI straight away, switching to JIT by
-  itself as soon as it can. If the JIT code cache needs to grow while the loopback VPN is
-  unavailable, it switches to TCTI to prevent thrashing and conserve energy.
+- **Dynamic (Auto)**, the default, starts with JIT if it is available (the loopback is up and tctiSH
+  has your pairing file), and otherwise launches TCTI straight away, switching to JIT by itself as
+  soon as it can. If the JIT code cache needs to grow while the loopback is unavailable, it switches
+  to TCTI to prevent thrashing and conserve energy.
 - **Dynamic (Ask)** does the same, but offers each switch rather than performing it automatically.
 - **Always JIT** waits for JIT when the app opens, and switches to it by itself if it arrives later.
 - **Never JIT** always runs with TCTI.
@@ -137,7 +136,7 @@ Execution Mode:
 You can also switch by hand at any time with **Running with JIT** in the settings. Switching keeps
 the session: Linux carries on where it was without knowing that anything has changed.
 
-Note that for JIT to work you will always need your loopback VPN active, and to either be in
+Note that for JIT to work you will always need your loopback tunnel active, and to either be in
 airplane mode or connected to WiFi. Once the JIT helper has done its work you can fall back to
 mobile data, at least until the helper is needed again. By default, the helper is needed every time
 the code cache size is changed (e.g. when it grows in dynamic mode, or when resuming from a
@@ -149,6 +148,17 @@ Switching back to TCTI keeps that memory prepared unless **Flush JIT Buffers** i
 memory back while running with TCTI, at the cost of needing the helper again to return. With
 **Release Memory** on, it is also given back whenever the session is put away in the background
 while running with TCTI.
+
+#### Loopback
+
+Any system that can send traffic for `10.7.0.1` straight back to the device works as the loopback
+tunnel. tctiSH needs a tunnel interface with an IPv4 address, and set up so TCP connections to
+`10.7.0.1:49152` reach the device. The app must pass connections on to the device rather than accept
+them itself. Active tunnels can be seen in Settings > Virtual Machine > Loopback.
+
+tctiSH tries to connect via loopback whenever _any_ tunnel is up. If you know your loopback's tunnel
+address, turn on Pinned Interface in the same part of settings and enter the IP (or tap the tunnel
+under Tunnels Up Now) for additional speed at app launch.
 
 ### vCPUs
 

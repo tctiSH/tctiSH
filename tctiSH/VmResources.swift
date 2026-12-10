@@ -613,6 +613,8 @@ enum AppSetting: String {
     case diskName = "disk_name"
     case jitMode = "jit_mode"
     case flushJitBuffers = "flush_jit_buffers"
+    case loopbackPinned = "loopback_pinned"
+    case loopbackPinnedAddress = "loopback_pinned_address"
     case rcg = "rcg"
     case fontSize = "font_size"
     case terminalFont = "terminal_font"

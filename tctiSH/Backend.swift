@@ -528,8 +528,9 @@ enum Backend {
         check()
     }
 
-    /// Often enough to notice a loopback VPN being turned on; rarely enough
-    /// that the probe costs nothing.
+    /// Often enough to notice a loopback being turned on but rarely enough that
+    /// the probe costs next to nothing even when another VPN is up and it waits
+    /// out its timeout.
     private static let watchInterval: TimeInterval = 20
 
     /// Something changed that might make JIT possible where it wasn't: the
