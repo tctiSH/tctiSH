@@ -1,0 +1,19 @@
+// Developer-specific build settings.
+//
+// Copy this file to `Local.xcconfig` (gitignored) and fill in your values.
+// `make project` does that for you automatically if the file is missing.
+//
+// This exists because tctiSH.xcodeproj is generated and gitignored: anything
+// set through Xcode's signing UI is destroyed by the next `make project`.
+// Settings that must survive regeneration, but must not be committed, live here.
+
+// Your Apple Developer team identifier, needed to sign any device build,
+// `make build` included. Find it in Xcode under Settings > Accounts, or at
+// developer.apple.com under Membership.
+//
+// DEVELOPMENT_TEAM = ABCDE12345
+
+// The app's bundle identifier, which has to be one your team can sign. Each
+// extension appends its target name to it.
+//
+// TCTISH_BUNDLE_ID = com.example.tctiSH

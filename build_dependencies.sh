@@ -24,9 +24,9 @@ NC=$'\033[0m'
 
 # Knobs
 #
-# IOS_SDKMINVER must track IPHONEOS_DEPLOYMENT_TARGET in tctiSH.xcodeproj. It is what decides
-# which SDK symbols clang treats as available; anything introduced later gets weak-linked and
-# is NULL at runtime on a device that predates it.
+# IOS_SDKMINVER must track the iOS deployment target in project.yml. It is what
+# decides which SDK symbols clang treats as available; anything introduced later
+# gets weak-linked and is NULL at runtime on a device that predates it.
 IOS_SDKMINVER="18.0"
 MAC_SDKMINVER="10.11"
 

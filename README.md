@@ -62,20 +62,25 @@ To build the app onto your device, you can follow these steps:
    git clone --recursive https://github.com/tctiSH/tctiSH
    ```
 
-2. Build the dependencies by running `make build`. This will take some time the first time you do
-   it, as it has to fetch all the devshell dependencies and build our QEMU fork.
-3. Open `tctiSH.xcodeproj` in Xcode. Open the tctiSH project settings and select the tctiSH target
-   before changing the team to your team and setting a bundle identifier you can build with. Then
-   select the JITHelper target and do the same. A free personal team can't sign the iCloud entries
-   or `com.apple.developer.user-fonts` in `tctiSH/tctiSH.entitlements`, so remove those first.
-   Without the latter, fonts installed by a configuration profile won't be listed in Settings.
-4. In Xcode's build menu select tctiSH as the scheme and your device as the build target (we do not
-   currently support simulator devices). Then run the build. The first build in Xcode asks you to
-   trust SwiftTerm's `SwiftTermBuildInfoPlugin`, which records SwiftTerm's version; choose Trust &
-   Enable (`make build` skips this check by itself). This should launch the app on your device,
-   though do note that the first launch under Xcode will hang forever, so feel free to kill it and
-   relaunch by hand. You can fix this by installing [`jit-bless.py`](./utils/jit-bless/jit_bless.py)
-   as an LLDB script as described in that file.
+2. Run `make project` to generate `tctiSH.xcodeproj` from [`project.yml`](./project.yml). This
+   creates `Local.xcconfig` from the [example](./Local.xcconfig.example), within which you can set
+   your team and a bundle identifier for the app. All extension identifiers are generated based on
+   that of the root.
+
+   Note that `make` will regenerate the project whenever `project.yml` changes, so signing changes
+   should be made in `Local.xcconfig` and not in Xcode. Note that a free personal team cannot sign
+   the iCloud entries or `com.apple.developer.user-fonts` in `tctiSH/tctiSH.entitlements`, so if
+   this applies to you please remove them first.
+
+3. Build the dependencies and then the app by running `make build`. This will take some time for a
+   clean build as it has to build the QEMU fork.
+4. Open `tctiSH.xcodeproj` in Xcode. In Xcode's build menu select tctiSH as the scheme and your
+   device as the build target (note that we do not currently support simulator devices), and then
+   run the build. The first build in Xcode asks you to trust SwiftTerm's `SwiftTermBuildInfoPlugin`,
+   which records SwiftTerm's version; choose Trust & Enable. This should launch the app on your
+   device, though do note that the first launch under Xcode will hang forever, so feel free to kill
+   it and relaunch by hand. You can fix this by installing
+   [`jit-bless.py`](./utils/jit-bless/jit_bless.py) as an LLDB script as described in that file.
 
 ### Basic Usage
 

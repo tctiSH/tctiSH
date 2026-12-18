@@ -28,6 +28,7 @@ TCTICTL_BINARY    := utils/tctictl/target/$(TCTICTL_TARGET)/release/tctictl
 GUEST_INITRD      := assets/initrd.img
 GUEST_DISK        := assets/empty.qcow
 GUEST_KERNEL      := assets/bzImage
+APP_PROJECT       := tctiSH.xcodeproj/project.pbxproj
 
 # Whether `build` rebuilds the checked-in guest images when their definitions change. GUEST=build
 # (the default) does, and needs `container` to. GUEST=prebuilt takes them as checked in, and builds
@@ -68,6 +69,23 @@ ifneq ($(filter boot-guest,$(MAKECMDGOALS)),)
         $(error Choose the backend with BACKEND=jit|tcti, not ARGS=--backend)
     endif
 endif
+
+# -- Project --------------------------------------------------------------------------------------
+
+# tctiSH.xcodeproj is generated from project.yml and gitignored. Builds regenerate it when the spec
+# or the flake, which pins xcodegen, changes; `make project` always does.
+#
+# Local.xcconfig holds developer-specific settings the generated project needs and git must not
+# carry. It's copied only when missing, so the values in it survive changes to the example.
+Local.xcconfig:
+	cp Local.xcconfig.example $@
+
+$(APP_PROJECT): project.yml flake.nix | Local.xcconfig
+	$(SHELL_WRAPPER) xcodegen generate
+
+.PHONY: project
+project: | Local.xcconfig ## Generate tctiSH.xcodeproj from project.yml
+	$(SHELL_WRAPPER) xcodegen generate
 
 # -- Building -------------------------------------------------------------------------------------
 
@@ -127,7 +145,8 @@ $(HOST_QEMU_ROOT): ;
 $(IDEVICE_LIBRARY): build_idevice.sh
 	$(SHELL_WRAPPER) ./build_idevice.sh
 
-$(STIKJIT_FRAMEWORK): build_stikjit.sh $(wildcard patches/*.patch) $(IDEVICE_LIBRARY)
+# build_stikjit.sh reads the app's deployment target from the generated project.
+$(STIKJIT_FRAMEWORK): build_stikjit.sh $(wildcard patches/*.patch) $(IDEVICE_LIBRARY) | $(APP_PROJECT)
 	$(SHELL_WRAPPER) ./build_stikjit.sh
 
 # -- The guest ------------------------------------------------------------------------------------
@@ -284,7 +303,7 @@ endif
 # once someone has trusted it in the IDE. A command-line build has nobody to ask, so skips the check
 # instead.
 .PHONY: build
-build: $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build the app for a generic iOS device (GUEST=prebuilt to skip rebuilding the guest images)
+build: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build the app for a generic iOS device (GUEST=prebuilt to skip rebuilding the guest images)
 	xcodebuild -project tctiSH.xcodeproj -scheme tctiSH -destination 'generic/platform=iOS' \
 		-skipPackagePluginValidation build
 
@@ -292,17 +311,22 @@ build: $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build the app for
 # account at all, and then has the app's entitlements signed again onto it so they can be read back. 
 # These are the tctiSH.entitlements excepting the key-value store ID which does need a team, as well 
 # as get-task-allow which is needed to attaching JIT.
-IPA_BUILD   := build-ipa
-IPA_ARCHIVE := $(IPA_BUILD)/tctiSH.xcarchive
-IPA_APP     := $(IPA_ARCHIVE)/Products/Applications/tctiSH.app
+#
+# The IPA's bundle identifier is set here, not read from Local.xcconfig, so it is the same whoever
+# builds it.
+IPA_BUILD     := build-ipa
+IPA_ARCHIVE   := $(IPA_BUILD)/tctiSH.xcarchive
+IPA_APP       := $(IPA_ARCHIVE)/Products/Applications/tctiSH.app
+IPA_BUNDLE_ID := io.ara.tctiSH
 
 .PHONY: ipa
-ipa: $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build an ad hoc signed build-ipa/tctiSH.ipa for sideloading (takes GUEST like build)
+ipa: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build an ad hoc signed build-ipa/tctiSH.ipa for sideloading (takes GUEST like build)
 	rm -rf $(IPA_BUILD)
 	xcodebuild -project tctiSH.xcodeproj -scheme tctiSH -destination 'generic/platform=iOS' \
 		-skipPackagePluginValidation -archivePath $(IPA_ARCHIVE) \
 		CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= AD_HOC_CODE_SIGNING_ALLOWED=YES \
-		PROVISIONING_PROFILE_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= archive
+		PROVISIONING_PROFILE_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= \
+		TCTISH_BUNDLE_ID=$(IPA_BUNDLE_ID) archive
 	cp tctiSH/tctiSH.entitlements $(IPA_BUILD)/tctiSH.entitlements
 	/usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.ubiquity-kvstore-identifier' \
 		-c 'Add :get-task-allow bool true' $(IPA_BUILD)/tctiSH.entitlements
@@ -478,7 +502,7 @@ lint: format-check clippy ## Run all the linting tasks
 
 .PHONY: clean-app
 clean-app: ## Remove the app's build output
-	xcodebuild -project tctiSH.xcodeproj -scheme tctiSH clean
+	[ ! -e $(APP_PROJECT) ] || xcodebuild -project tctiSH.xcodeproj -scheme tctiSH clean
 	rm -rf $(IPA_BUILD)
 
 .PHONY: clean-rust

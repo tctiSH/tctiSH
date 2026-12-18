@@ -1,0 +1,189 @@
+# The spec that xcodegen generates tctiSH.xcodeproj from with `make project`. Changes made in Xcode
+# are lost at the next generation, so should be made here instead
+
+name: tctiSH
+
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: en
+  indentWidth: 4
+  tabWidth: 4
+
+attributes:
+  ORGANIZATIONNAME: Kate Temkin
+
+# Developer-specific settings that must survive project regeneration without being committed: the
+# signing team, and the bundle ID, from which every target's bundle identifier is made. See
+# Local.xcconfig.example.
+configFiles:
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  SwiftTerm:
+    path: third-party/SwiftTerm
+  swift-atomics:
+    url: https://github.com/apple/swift-atomics.git
+    majorVersion: 1.0.0
+
+# The settings shared by the extensions embedded in the app.
+settingGroups:
+  extension:
+    CURRENT_PROJECT_VERSION: 1
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: "1.0"
+    SKIP_INSTALL: YES
+
+targets:
+  tctiSH:
+    type: application
+    platform: iOS
+    sources:
+      - path: tctiSH
+        type: syncedFolder
+      - path: ThemeShared
+        type: syncedFolder
+      - path: JITHelperProtocol
+        type: syncedFolder
+
+      # The guest, checked in and rebuilt by `make guest`.
+      - path: assets/bzImage
+        group: Resources
+        buildPhase: resources
+      - path: assets/initrd.img
+        group: Resources
+        buildPhase: resources
+      - path: assets/empty.qcow
+        group: Resources
+        buildPhase: resources
+
+      # QEMU's firmware, installed beside its frameworks by build_dependencies.sh. Optional, so the
+      # project can be generated before that has run.
+      - path: sysroot-iOS-arm64/share/qemu/bios-256k.bin
+        group: Resources
+        buildPhase: resources
+        optional: true
+      - path: sysroot-iOS-arm64/share/qemu/efi-virtio.rom
+        group: Resources
+        buildPhase: resources
+        optional: true
+      - path: sysroot-iOS-arm64/share/qemu/kvmvapic.bin
+        group: Resources
+        buildPhase: resources
+        optional: true
+      - path: sysroot-iOS-arm64/share/qemu/linuxboot_dma.bin
+        group: Resources
+        buildPhase: resources
+        optional: true
+      - path: sysroot-iOS-arm64/share/qemu/vgabios-stdvga.bin
+        group: Resources
+        buildPhase: resources
+        optional: true
+    dependencies:
+      - target: JITHelper
+      - target: ThemeQuickLook
+      - target: ThemeThumbnail
+      - package: SwiftTerm
+      - package: swift-atomics
+        product: Atomics
+      - framework: build-StikJIT/StikJIT.xcframework
+      # Embedded but not linked: qemu_launcher.c opens QEMU when the VM starts, not with the app.
+      - framework: sysroot-iOS-arm64/Frameworks/qemu-x86_64-softmmu.framework
+        link: false
+      - framework: sysroot-iOS-arm64/Frameworks/charset.1.framework
+      - framework: sysroot-iOS-arm64/Frameworks/ffi.8.framework
+      - framework: sysroot-iOS-arm64/Frameworks/gio-2.0.0.framework
+      - framework: sysroot-iOS-arm64/Frameworks/glib-2.0.0.framework
+      - framework: sysroot-iOS-arm64/Frameworks/gmodule-2.0.0.framework
+      - framework: sysroot-iOS-arm64/Frameworks/gobject-2.0.0.framework
+      - framework: sysroot-iOS-arm64/Frameworks/gthread-2.0.0.framework
+      - framework: sysroot-iOS-arm64/Frameworks/iconv.2.framework
+      - framework: sysroot-iOS-arm64/Frameworks/intl.8.framework
+      - framework: sysroot-iOS-arm64/Frameworks/pixman-1.0.framework
+    scheme: {}
+    postBuildScripts:
+      - name: Record the Commit
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        script: |
+          # The commit the app was built from, for System Info and bug reports. It runs on every
+          # build, as the commit changes without any input changing, and needs the sandbox off to
+          # read the repository.
+          plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          commit=$(git -C "$SRCROOT" describe --always --dirty 2>/dev/null || echo Unknown)
+          /usr/libexec/PlistBuddy -c "Delete :TctishCommit" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :TctishCommit string $commit" "$plist"
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: tctiSH
+        CODE_SIGN_ENTITLEMENTS: tctiSH/tctiSH.entitlements
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        INFOPLIST_FILE: tctiSH/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: tctiSH
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID)
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        SWIFT_OBJC_BRIDGING_HEADER: tctiSH/tctiSH-Bridging-Header.h
+      configs:
+        Debug:
+          OTHER_CFLAGS: -DDEBUG_QEMU
+
+  JITHelper:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: JITHelper
+        type: syncedFolder
+      - path: JITHelperProtocol
+        type: syncedFolder
+    dependencies:
+      - framework: build-StikJIT/StikJIT.xcframework
+        embed: false
+    settings:
+      groups: [extension]
+      base:
+        INFOPLIST_FILE: JITHelper/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: JITHelper
+        INFOPLIST_KEY_NSHumanReadableCopyright: Copyright © 2026 Kate Temkin. All rights reserved.
+        PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID).JITHelper
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
+
+  ThemeQuickLook:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ThemeQuickLook
+        type: syncedFolder
+      - path: ThemeShared
+        type: syncedFolder
+    dependencies:
+      - sdk: QuickLook.framework
+    settings:
+      groups: [extension]
+      base:
+        INFOPLIST_FILE: ThemeQuickLook/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Theme Quick Look
+        PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID).ThemeQuickLook
+
+  ThemeThumbnail:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ThemeThumbnail
+        type: syncedFolder
+      - path: ThemeShared
+        type: syncedFolder
+    settings:
+      groups: [extension]
+      base:
+        INFOPLIST_FILE: ThemeThumbnail/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Theme Thumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID).ThemeThumbnail

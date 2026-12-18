@@ -117,6 +117,28 @@
         done
       '';
 
+      # XcodeGen from upstream's release, as nixpkgs carries 2.44.1. That
+      # version writes synchronized folders without membership exceptions: a
+      # target's Info.plist is both processed and copied as a resource, which
+      # fails the build, and a folder shared by several targets appears once per
+      # target. 2.45.0 and 2.45.4 fixed these. The hash is the digest GitHub
+      # publishes for the release's xcodegen.zip.
+      xcodegen = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+        pname = "xcodegen";
+        version = "2.49.1";
+        src = pkgs.fetchurl {
+          url = "https://github.com/yonaskolb/XcodeGen/releases/download/${finalAttrs.version}/xcodegen.zip";
+          hash = "sha256-han8QRqNDBZ5CTuc1W9sxNazYHWOuKCBnMcw4Qcw9js=";
+        };
+        nativeBuildInputs = [ pkgs.unzip ];
+        sourceRoot = "xcodegen";
+        dontBuild = true;
+        installPhase = ''
+          mkdir -p $out
+          cp -R bin share $out/
+        '';
+      });
+
       # And the following system-level packages in addition to having `xcrun`
       # accessible
       buildDependencies =
@@ -150,8 +172,8 @@
         ++ [
           hostBuildTools
 
-          # Generates StikJIT's Xcode project; see build_stikjit.sh.
-          pkgs.xcodegen
+          # Generates Xcode projects from project.yml.
+          xcodegen
 
           rustBinaries
           nightlyRustfmt
