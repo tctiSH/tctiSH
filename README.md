@@ -39,8 +39,7 @@ to [use](#basic-usage) it on your phone.
 
 CI builds an IPA from every push to `main`, which you can download from the run as long as you have
 a GitHub account. These builds will need to be re-signed with the tool of your choice for
-sideloading. They are explicitly **not** releases and are only kept for 14 days. You can also build
-the app yourself using a simple process and the following dependencies:
+sideloading. They are explicitly **not** releases and only the latest is kept for up to 14 days.
 
 - `nix`, the declarative package manager, installed and available on your `$PATH`.
 - [Xcode](https://apps.apple.com/nl/app/xcode/id497799835) installed, with `xcrun` available on your
@@ -73,11 +72,12 @@ To build the app onto your device, you can follow these steps:
    this applies to you please remove them first.
 
 3. Build the dependencies and then the app by running `make build`. This will take some time for a
-   clean build as it has to build the QEMU fork.
-4. Open `tctiSH.xcodeproj` in Xcode. In Xcode's build menu select tctiSH as the scheme and your
+   clean build as it has to build the QEMU fork. If you run with `TUNNEL=on` the variant of the app
+   with the integrated tunnel is built instead, but this requires a paid developer account to sign.
+4. Open `tctiSH.xcodeproj` in Xcode. In Xcode's build menu select the app as the scheme and your
    device as the build target (note that we do not currently support simulator devices), and then
    run the build. The first build in Xcode asks you to trust SwiftTerm's `SwiftTermBuildInfoPlugin`,
-   which records SwiftTerm's version; choose Trust & Enable. This should launch the app on your
+   used to record SwiftTerm's version; choose Trust & Enable. This should launch the app on your
    device, though do note that the first launch under Xcode will hang forever, so feel free to kill
    it and relaunch by hand. You can fix this by installing
    [`jit-bless.py`](./utils/jit-bless/jit_bless.py) as an LLDB script as described in that file.
@@ -159,11 +159,40 @@ while running with TCTI.
 Any system that can send traffic for `10.7.0.1` straight back to the device works as the loopback
 tunnel. tctiSH needs a tunnel interface with an IPv4 address, and set up so TCP connections to
 `10.7.0.1:49152` reach the device. The app must pass connections on to the device rather than accept
-them itself. Active tunnels can be seen in Settings > Virtual Machine > Loopback.
+them itself. Active tunnels can be seen in Settings > Network > JIT > Loopback.
 
 tctiSH tries to connect via loopback whenever _any_ tunnel is up. If you know your loopback's tunnel
 address, turn on Pinned Interface in the same part of settings and enter the IP (or tap the tunnel
 under Tunnels Up Now) for additional speed at app launch.
+
+Builds of the tctiSH-Tunnel variant come with such a tunnel built in. You can add this to the
+device's VPN settings in Settings > Network > JIT. It can be turned on and off from that page, or in
+iOS VPN settings, and while it is on JIT will use it even if there is a pinned interface set. If you
+enable "Start for JIT", the app will turn the tunnel on by itself when launching if required.
+
+#### Direct Connect
+
+Direct Connect enables JIT with no need for a loopback and hence no need for a VPN. This means that
+it works alongside any VPN already in use, including one that routes all traffic. While the downside
+is that it requires a classic pairing file (that can only be made on a computer), it does not
+require the Network Extensions entitlement that is restricted to paid developer accounts.
+
+When using Direct Connect, tctiSH reaches the device's lockdown service at the device's Wi-Fi or
+Personal Hotspot address, which needs iOS 26.4 or later. Whenever JIT is being set up, the device
+needs to be on Wi-Fi or have the Personal Hotspot on: mobile data alone, or airplane mode without
+Wi-Fi, won't work.
+
+1. Connect the device to your Mac over USB and unlock it.
+2. Run `make pairing-file`, adding `UDID=` to choose a device if more than one is connected, and tap
+   Trust on the device when it asks. The first run builds idevice, which takes a few minutes. It
+   also turns on Wi-Fi connections to the device if they're off, as Direct Connect needs them: the
+   setting Finder shows as "Show this iPhone when on Wi-Fi".
+3. Put `build-pairing/classicPairingFile.plist` on the device, for example with Files or Finder. It
+   holds a private key, so keep it to yourself.
+4. In tctiSH, turn on Settings > Network > JIT > Direct Connect and choose the file.
+
+While Direct Connect is on and working, JIT will use it before falling back to any available
+loopback.
 
 ### vCPUs
 

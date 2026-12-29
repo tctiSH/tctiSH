@@ -93,6 +93,10 @@ enum CodeCacheMonitor {
         /// Nothing at `JitPairingFile.url`, so no helper to ask for a debugger.
         case noPairingFile
 
+        /// Direct Connect is set up but couldn't reach the device, and there's
+        /// no loopback pairing file to try instead.
+        case directUnreachable
+
         /// Nothing attached within `attachDeadline`.
         case attachTimedOut
 
@@ -103,6 +107,9 @@ enum CodeCacheMonitor {
             switch self {
             case .noPairingFile:
                 return "no pairing file, so no debugger to prepare the next chunk"
+            case .directUnreachable:
+                return "Direct Connect couldn't reach this device, so no debugger to prepare the "
+                    + "next chunk"
             case .attachTimedOut:
                 return String(format: "no debugger within %.0fs", attachDeadline)
             case .declined:
@@ -113,6 +120,7 @@ enum CodeCacheMonitor {
         var statusMessage: String {
             switch self {
             case .noPairingFile: return "Expansion needs a pairing file"
+            case .directUnreachable: return "Direct Connect unreachable"
             case .attachTimedOut: return "Expansion failed, no debugger"
             case .declined: return "Code cache expansion failed"
             }
@@ -156,7 +164,7 @@ enum CodeCacheMonitor {
             offersStoppedByFailure = true
 
             switch reason {
-            case .noPairingFile, .attachTimedOut: helperWasMissing = true
+            case .noPairingFile, .directUnreachable, .attachTimedOut: helperWasMissing = true
             case .declined: break
             }
         }
@@ -859,8 +867,8 @@ enum CodeCacheMonitor {
             return finishGrowth(to: next, started: started)
         }
 
-        guard let pairingData = JitPairingFile.read() else {
-            failGrowth(.noPairingFile)
+        guard let route = JitRoute.current() else {
+            failGrowth(JitRoute.isDirectSetUp ? .directUnreachable : .noPairingFile)
             return false
         }
 
@@ -870,7 +878,7 @@ enum CodeCacheMonitor {
 
         // Returns only once the script has been let go, which is what the trap below does. Nothing
         // waits on it: the attach is what matters, and that lands long before this returns.
-        JITHelperClient.enable(pairingData: pairingData, targetPID: getpid()) { reply in
+        JITHelperClient.enable(route: route, targetPID: getpid()) { reply in
             Log.jit.note("code cache: helper returned \(reply?.detail ?? "nothing")")
         }
 

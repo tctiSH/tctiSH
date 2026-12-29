@@ -34,17 +34,21 @@ enum JITHelperClient {
     /// on the attach -- see `jit_debugger_tracing()` -- and treat this
     /// completion as the after-the-fact report it is.
     static func enable(
-        pairingData: Data?,
+        route: JitRoute,
         targetPID: pid_t,
         completion: @escaping (JITHelper.Reply?) -> Void
     ) {
+        Log.jit.note("host: JIT by the \(route.name) route")
         send(
             JITHelper.Request(
                 operation: .enable,
-                pairingData: pairingData,
+                route: route,
                 targetPID: targetPID),
-            timeout: Timeout.enable,
-            completion: completion)
+            timeout: Timeout.enable
+        ) { reply in
+            DirectFailure.note(reply, over: route)
+            completion(reply)
+        }
     }
 
     // MARK: - Plumbing

@@ -35,9 +35,19 @@ jobs:
         run: make check-images
 
   build:
-    name: Build
+    name: Build (${{ matrix.variant.name }})
     runs-on: xcode-27
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - name: tctiSH
+            tunnel: "off"
+            ipa: build-ipa/tctiSH.ipa
+          - name: tctiSH-Tunnel
+            tunnel: "on"
+            ipa: build-ipa-tunnel/tctiSH-Tunnel.ipa
     steps:
       - uses: actions/checkout@v5
         with:
@@ -88,12 +98,48 @@ jobs:
             touch build-idevice/out/libidevice_ffi.a
           fi
       - name: Build
-        run: make ipa GUEST=prebuilt
+        run: make ipa GUEST=prebuilt TUNNEL=${{ matrix.variant.tunnel }}
       - name: Upload the IPA
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
-          name: tctiSH.ipa
-          path: build-ipa/tctiSH.ipa
+          name: ${{ matrix.variant.name }}.ipa
+          path: ${{ matrix.variant.ipa }}
           retention-days: 14
           if-no-files-found: error
+
+  # We only keep the newest successfully-built IPAs to avoid storage cost issues.
+  prune-ipas:
+    name: Prune Older IPAs
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete Older IPAs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+            --jq ".artifacts[]
+              | select(.name == \"tctiSH.ipa\" or .name == \"tctiSH-Tunnel.ipa\")
+              | select(.workflow_run.id != $RUN_ID)
+              | .id" |
+            while read -r id; do
+              echo "Deleting artifact $id"
+              gh api --method DELETE "repos/$REPO/actions/artifacts/$id"
+            done
+
+  build-gate:
+    name: Build
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Both Variants Built
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: test "$RESULT" = success

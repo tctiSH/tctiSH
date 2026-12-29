@@ -93,11 +93,11 @@ enum DdiPreparation {
     /// Blocking, so call it off the main thread. Progress arrives on whatever
     /// thread the work happened on, so hopping to the main queue is the
     /// caller's business.
-    static func run(pairingData: Data, progress: @escaping Progress) -> Outcome {
-        let pairingFile: URL
+    static func run(route: JitRoute, progress: @escaping Progress) -> Outcome {
+        var pairingFile: URL
 
         do {
-            pairingFile = try stage(pairingData, as: "ddi-pairing")
+            pairingFile = try stage(route.pairingData, as: "ddi-pairing")
         } catch {
             return .failed("couldn't stage the pairing file: \(error.localizedDescription)")
         }
@@ -110,15 +110,28 @@ enum DdiPreparation {
             // Asked every launch rather than remembered. An image-mounter DDI is gone after a
             // reboot, but a cryptex DDI stays installed and cryptexd grafts it again at boot once
             // the device is first unlocked, so it's often there before we've done anything.
-            if try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback) {
+            if try StikJIT.isDDIMounted(
+                pairingFile: pairingFile, configuration: route.configuration)
+            {
                 Log.network.note("ddi: already mounted; nothing to do")
                 return .ready
             }
 
+            var route = route
             if cached(paths) {
                 Log.network.note("ddi: already cached; nothing to fetch")
             } else {
                 try download(to: paths, progress: progress)
+
+                // The download can take minutes, long enough for a network change to leave the
+                // direct route's address belonging to someone else, so we have to be careful.
+                if route.isDirect, let refreshed = JitRoute.direct() {
+                    if refreshed.pairingData != route.pairingData {
+                        try? FileManager.default.removeItem(at: pairingFile)
+                        pairingFile = try stage(refreshed.pairingData, as: "ddi-pairing")
+                    }
+                    route = refreshed
+                }
             }
 
             Log.network.note("ddi: mounting")
@@ -128,7 +141,7 @@ enum DdiPreparation {
             var lastDrawn = -1.0
 
             try StikJIT.mountDDI(
-                pairingFile: pairingFile, configuration: .loopback, paths: paths
+                pairingFile: pairingFile, configuration: route.configuration, paths: paths
             ) { fraction in
                 if fraction - lastLogged >= 0.2 || fraction >= 1 {
                     lastLogged = fraction
@@ -142,7 +155,9 @@ enum DdiPreparation {
 
             Log.network.note("ddi: mounted")
 
-            guard try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback)
+            guard
+                try StikJIT.isDDIMounted(
+                    pairingFile: pairingFile, configuration: route.configuration)
             else {
                 return .failed("the image mounted but the device doesn't see it")
             }
@@ -161,17 +176,17 @@ enum DdiPreparation {
     /// cache goes too, so the next preparation downloads as well as mounts.
     ///
     /// Blocking, like `run`. The message is written to be shown as it stands.
-    static func removeAll(pairingData: Data) -> Removal {
+    static func removeAll(route: JitRoute) -> Removal {
         // Checked up front because StikJIT's failure without it is an RSD tunnel error that doesn't
         // say what's missing.
-        guard TunnelProbe.probeAndReport().isAvailable else {
+        guard route.isDirect || TunnelProbe.probeAndReport().isAvailable else {
             return .failed("The loopback isn't connected. Turn it on and try again.")
         }
 
         let pairingFile: URL
 
         do {
-            pairingFile = try stage(pairingData, as: "ddi-removal-pairing")
+            pairingFile = try stage(route.pairingData, as: "ddi-removal-pairing")
         } catch {
             return .failed("couldn't stage the pairing file: \(error.localizedDescription)")
         }
@@ -181,7 +196,8 @@ enum DdiPreparation {
         let removal: DDIRemoval
 
         do {
-            removal = try StikJIT.removeDDIs(pairingFile: pairingFile, configuration: .loopback)
+            removal = try StikJIT.removeDDIs(
+                pairingFile: pairingFile, configuration: route.configuration)
         } catch {
             // Only thrown when the device couldn't be reached, so nothing was removed.
             Log.network.note("ddi: removing failed -- \(error.localizedDescription)")
@@ -247,11 +263,12 @@ enum DdiPreparation {
     }
 
     /// Whether the device has a DDI mounted, for Debug Tools. Blocking.
-    static func isMounted(pairingData: Data) throws -> Bool {
-        let pairingFile = try stage(pairingData, as: "ddi-status-pairing")
+    static func isMounted(route: JitRoute) throws -> Bool {
+        let pairingFile = try stage(route.pairingData, as: "ddi-status-pairing")
         defer { try? FileManager.default.removeItem(at: pairingFile) }
 
-        return try StikJIT.isDDIMounted(pairingFile: pairingFile, configuration: .loopback)
+        return try StikJIT.isDDIMounted(
+            pairingFile: pairingFile, configuration: route.configuration)
     }
 
     /// How much of the DDI is downloaded.

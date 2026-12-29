@@ -42,24 +42,46 @@ class DirectoryPicker: NSObject, UIDocumentPickerDelegate {
 
     /// Shows the active file picker, requesting user input.
     public func show() {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { self.present(triesLeft: Self.presentTries) }
+    }
 
-            // Set up a file picker to find a folder...
-            //
-            // `asCopy: false` is what makes this open in place rather than duplicating the
-            // selection into our container, which is the whole point: the user picks a directory to
-            // share with the guest.
-            let documentPicker = UIDocumentPickerViewController(
-                forOpeningContentTypes: Self.contentTypes, asCopy: false)
-            documentPicker.delegate = self
+    private static let presentTries = 30
 
-            // ... and pop up that picker, if there's anything to pop it up from.
-            guard let viewController = ViewController.active else {
-                self.handleDocumentPickerResult(urls: [])
+    private func present(triesLeft: Int) {
+        // Over whatever is up already, but not from an alert, or from something on its way out, as
+        // dismissing either would take the picker with it.
+        guard var viewController: UIViewController = ViewController.active else {
+            handleDocumentPickerResult(urls: [])
+            return
+        }
+        while let next = viewController.presentedViewController,
+            !(next is UIAlertController), !next.isBeingDismissed
+        {
+            viewController = next
+        }
+
+        // Stopped short at an alert or a dismissal, which is still up: wait for it to go, and give
+        // up rather than leave whoever is waiting on an answer waiting forever.
+        if viewController.presentedViewController != nil {
+            guard triesLeft > 0 else {
+                handleDocumentPickerResult(urls: [])
                 return
             }
-            viewController.present(documentPicker, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                self.present(triesLeft: triesLeft - 1)
+            }
+            return
         }
+
+        // Set up a file picker to find a folder...
+        //
+        // `asCopy: false` is what makes this open in place rather than duplicating the selection
+        // into our container, which is the whole point: the user picks a directory to share with
+        // the guest.
+        let documentPicker = UIDocumentPickerViewController(
+            forOpeningContentTypes: Self.contentTypes, asCopy: false)
+        documentPicker.delegate = self
+        viewController.present(documentPicker, animated: true)
     }
 
     /// Retreives any files selected by the user. Typically called in a blocking

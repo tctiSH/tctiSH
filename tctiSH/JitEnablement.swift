@@ -49,6 +49,11 @@ enum JitEnablement {
             /// No loopback, so no way to reach a debugger.
             case noTunnel
 
+            /// Direct Connect is set up but couldn't reach the device, and
+            /// there is no loopback available. Like `tunnelNotAnswering`,
+            /// something isn't working.
+            case directUnreachable
+
             /// A tunnel known to be the loopback is up, but the device isn't
             /// answering through it. Unlike `noTunnel`, something set up is not
             /// working, so it is said out loud in both modes.
@@ -69,6 +74,8 @@ enum JitEnablement {
                 case .disabledInSettings: return "JIT is turned off in settings"
                 case .declinedForThisLaunch: return "a quick action asked for a JITless launch"
                 case .noTunnel: return "no loopback"
+                case .directUnreachable:
+                    return "Direct Connect couldn't reach this device, and there's no loopback"
                 case .tunnelNotAnswering:
                     return "the loopback is up, but the device didn't answer at "
                         + "\(TunnelProbe.defaultAddress):\(TunnelProbe.defaultPort)"
@@ -87,6 +94,7 @@ enum JitEnablement {
                 case .disabledInSettings: return "JIT off in settings"
                 case .declinedForThisLaunch: return "JIT off for this launch"
                 case .noTunnel: return "No debug tunnel"
+                case .directUnreachable: return "Direct Connect unreachable"
                 case .tunnelNotAnswering: return "Debug tunnel not answering"
                 case .noPairingFile: return "No pairing file"
                 case .attachTimedOut: return "Debugger didn't attach"
@@ -97,7 +105,7 @@ enum JitEnablement {
             /// The symbol shown beside it.
             var statusSymbol: String {
                 switch self {
-                case .tunnelNotAnswering:
+                case .tunnelNotAnswering, .directUnreachable:
                     // Distinct from the rest on purpose. The others mean JIT isn't set up, which is
                     // ordinary; this one means it is set up and something in the way is broken.
                     return "exclamationmark.triangle.fill"
@@ -265,6 +273,19 @@ enum JitEnablement {
             return .blessed
         }
 
+        // Direct Connect needs no loopback, so it's tried first, and nothing waits on a tunnel for
+        // it. Every mode that runs JIT takes it at launch, for the reason given below for a
+        // loopback that answers.
+        if let direct = JitRoute.direct() {
+            needsPairingFile = false
+            return attach(route: direct)
+        }
+
+        // Before the probe, so a tunnel started for JIT is up for it to find.
+        #if TCTISH_TUNNEL
+            BundledTunnel.startForJitIfWanted()
+        #endif
+
         guard waitsForHelper else {
             // With a tunnel and a pairing file it takes JIT at launch as Always JIT does: a cold
             // boot under TCTI is slow enough that the seconds the helper takes are paid back many
@@ -280,11 +301,11 @@ enum JitEnablement {
                 return .interpreted(.tunnelNotAnswering)
             }
 
-            guard tunnel.isAvailable, let pairingData = JitPairingFile.read() else {
+            guard tunnel.isAvailable, let route = JitRoute.loopback() else {
                 return .interpreted(.deferred)
             }
 
-            return attach(pairingData: pairingData)
+            return attach(route: route)
         }
 
         let tunnel = TunnelProbe.probeAndReport()
@@ -296,17 +317,20 @@ enum JitEnablement {
             needsPairingFile = wantsPairingFile(tunnel)
             return .interpreted(.tunnelNotAnswering)
         case .unavailable:
-            return .interpreted(.noTunnel)
+            return .interpreted(JitRoute.isDirectSetUp ? .directUnreachable : .noTunnel)
         }
 
-        guard let pairingData = JitPairingFile.read() else {
+        guard let route = JitRoute.loopback() else {
+            // Direct Connect needs no loopback pairing file, so none is asked for.
+            if JitRoute.isDirectSetUp { return .interpreted(.directUnreachable) }
+
             // Asking for one needs a window, which does not exist yet. The UI picks this up once it
             // has somewhere to put the picker.
             needsPairingFile = true
             return .interpreted(.noPairingFile)
         }
 
-        return attach(pairingData: pairingData)
+        return attach(route: route)
     }
 
     /// Whether to offer a pairing file this launch.
@@ -316,13 +340,14 @@ enum JitEnablement {
     /// is wrong with it now. A loopback that doesn't answer counts only if its
     /// tunnel is known to be the loopback (see `TunnelProbeResult`). Without
     /// one there is nothing to suggest they want JIT at all, and the offer
-    /// would be noise.
+    /// would be noise. Never with Direct Connect set up, which needs no
+    /// loopback pairing file.
     private static func wantsPairingFile(_ tunnel: TunnelProbeResult) -> Bool {
-        tunnel.loopbackIsUp && !JitPairingFile.exists
+        tunnel.loopbackIsUp && !JitPairingFile.exists && !JitRoute.isDirectSetUp
     }
 
     /// Asks the helper to attach, and waits for it to land.
-    private static func attach(pairingData: Data) -> Outcome {
+    private static func attach(route: JitRoute) -> Outcome {
         let started = Date()
 
         // Set if `enable` comes back having done nothing, which it can do long before the deadline.
@@ -339,7 +364,7 @@ enum JitEnablement {
         // `enable` returns only once QEMU has had every region blessed and released the debugger,
         // none of which can happen until QEMU is running, which itself cannot happen until this
         // returns.
-        JITHelperClient.enable(pairingData: pairingData, targetPID: getpid()) { reply in
+        JITHelperClient.enable(route: route, targetPID: getpid()) { reply in
             publish(isEnabling: false)
 
             guard let reply, reply.outcome == .succeeded else {
@@ -348,7 +373,7 @@ enum JitEnablement {
                 // Much the commonest reason is an unmounted developer disk image, and fixing that
                 // takes a network and minutes. Started now, and JIT comes once it is done; see
                 // `prepareInBackground`.
-                prepareInBackground(pairingData: pairingData)
+                prepareInBackground(route: route)
                 return
             }
         }
@@ -413,19 +438,45 @@ enum JitEnablement {
     /// having been suspended. `JITHelperLauncher`'s timeout uses the same rule.
     private static let suspensionThreshold: TimeInterval = 1
 
+    /// Whether `prepareInBackground` is running, from any thread.
+    private static var isPreparingDevice = false
+    private static let preparingLock = NSLock()
+
     /// Downloads and mounts the developer disk image.
     ///
     /// Nothing waits on this: by the time it runs the VM is already running
     /// under TCTI. Preparation wants a network and minutes of it, and holding a
     /// launch open for that would be worse than booting slow. Once it is done,
     /// JIT is offered or switched to, as Execution Mode says.
-    static func prepareInBackground(pairingData: Data) {
+    static func prepareInBackground(route: JitRoute) {
+        // One at a time: two would download into the same files.
+        preparingLock.lock()
+        guard !isPreparingDevice else {
+            preparingLock.unlock()
+            Log.jit.note("already preparing the device; not starting again")
+            return
+        }
+        isPreparingDevice = true
+        preparingLock.unlock()
+
         Log.jit.note("preparing the device in the background")
         setPreparation(.running(message: "Getting DDI", fraction: nil))
 
         // In-process, so it can say how it's getting on as it goes. Blocking, hence the queue.
         DispatchQueue.global(qos: .utility).async {
-            let outcome = DdiPreparation.run(pairingData: pairingData) { message, fraction in
+            defer {
+                preparingLock.lock()
+                isPreparingDevice = false
+                preparingLock.unlock()
+            }
+
+            // A direct route the helper just failed to get through would only fail again here.
+            var route = route
+            if route.isDirect, DirectFailure.rules(out: route), let loopback = JitRoute.loopback() {
+                route = loopback
+            }
+
+            let outcome = DdiPreparation.run(route: route) { message, fraction in
                 setPreparation(.running(message: message, fraction: fraction))
             }
 
@@ -502,7 +553,10 @@ enum JitEnablement {
     static func pairingFileArrived() {
         needsPairingFile = false
 
-        guard let pairingData = JitPairingFile.read() else { return }
-        prepareInBackground(pairingData: pairingData)
+        // Off the main thread, as choosing the direct route asks lockdownd.
+        DispatchQueue.global(qos: .utility).async {
+            guard let route = JitRoute.current() else { return }
+            prepareInBackground(route: route)
+        }
     }
 }

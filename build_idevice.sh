@@ -20,8 +20,8 @@ set -euo pipefail
 
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The version we build. Bumping this is the whole of a version bump: nothing
-# else in the tree names it.
+# The version we build. A bump also means refreshing utils/pairing-file/Cargo.lock,
+# which pins this idevice's dependencies for `make pairing-file`.
 IDEVICE_VERSION="${IDEVICE_VERSION:-v0.1.68}"
 IDEVICE_REPO="${IDEVICE_REPO:-https://github.com/jkcoxson/idevice.git}"
 

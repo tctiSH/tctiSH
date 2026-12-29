@@ -1233,6 +1233,9 @@ final class SettingsViewController: SettingsListViewController,
         case pinnedKeys
         case storage
 
+        /// The JIT page under Network: Direct Connect and the loopback.
+        case networkJit
+
         /// The editor for one of the user's themes.
         case theme(TerminalTheme)
     }
@@ -1250,6 +1253,9 @@ final class SettingsViewController: SettingsListViewController,
             navigation.pushViewController(PinnedKeysViewController(), animated: false)
         case .storage:
             navigation.pushViewController(StorageSettingsViewController(), animated: false)
+        case .networkJit:
+            navigation.pushViewController(NetworkSettingsViewController(), animated: false)
+            navigation.pushViewController(JitNetworkSettingsViewController(), animated: false)
         case .theme(let theme):
             navigation.pushViewController(AppearanceSettingsViewController(), animated: false)
             navigation.pushViewController(ThemeEditorViewController(theme: theme), animated: false)
@@ -1403,6 +1409,12 @@ final class SettingsViewController: SettingsListViewController,
                         symbol: "internaldrive",
                         accessory: .disclosure,
                         select: { [weak self] in self?.push(StorageSettingsViewController()) }),
+                    SettingsRow(
+                        id: "network",
+                        title: "Network",
+                        symbol: "network",
+                        accessory: .disclosure,
+                        select: { [weak self] in self?.push(NetworkSettingsViewController()) }),
                     SettingsRow(
                         id: "terminals",
                         title: "Terminals",
@@ -1698,7 +1710,7 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
             SettingsSection(
                 header: "JIT",
                 footer:
-                    "Execution Mode decides when tctiSH runs Linux with JIT, which is much faster, and when with TCTI, which always works. Flush JIT Buffers gives JIT's memory back while running with TCTI, requiring the loopback when returning to JIT but saving memory. Loopback controls how the app finds the loopback tunnel it needs for JIT.",
+                    "Execution Mode decides when tctiSH runs Linux with JIT, which is much faster, and when with TCTI, which always works. Flush JIT Buffers gives memory back while running with TCTI, requiring the loopback when returning to JIT but saving memory.",
                 rows: [
                     SettingsRow(
                         id: "jit",
@@ -1718,14 +1730,7 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
                             commit: {
                                 AppSetting.flushJitBuffers.set($0)
                                 Backend.flushSettingChanged()
-                            })),
-                    SettingsRow(
-                        id: "loopback",
-                        title: "Loopback",
-                        detail: LoopbackSettingsViewController.summary,
-                        symbol: "arrow.uturn.backward.circle",
-                        accessory: .disclosure,
-                        select: { [weak self] in self?.push(LoopbackSettingsViewController()) }),
+                            }))
                 ]),
 
             SettingsSection(
@@ -1875,13 +1880,268 @@ private final class VirtualMachineSettingsViewController: SettingsListViewContro
     }
 }
 
+// MARK: - Network
+
+/// Network settings for the app and the VM.
+private final class NetworkSettingsViewController: SettingsListViewController {
+
+    fileprivate override var isPage: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        title = "Network"
+        navigationItem.largeTitleDisplayMode = .never
+
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: JitRoute.settingsDidChange, object: nil, queue: .main
+            ) { [weak self] _ in self?.reload() })
+    }
+
+    fileprivate override func buildSections() -> [SettingsSection] {
+        [
+            SettingsSection(
+                header: nil,
+                footer: "JIT configures how tctiSH reaches this device's debugging service.",
+                rows: [
+                    SettingsRow(
+                        id: "jit",
+                        title: "JIT",
+                        detail: JitRoute.isDirectSetUp ? "Direct Connect" : "Loopback",
+                        symbol: "bolt",
+                        accessory: .disclosure,
+                        select: { [weak self] in self?.push(JitNetworkSettingsViewController()) })
+                ])
+        ]
+    }
+}
+
+// MARK: - JIT under Network
+
+/// How JIT reaches this device's debugging service: Direct Connect, the
+/// loopback, and in builds that include it, the tunnel bundled with the app.
+private final class JitNetworkSettingsViewController: SettingsListViewController {
+
+    fileprivate override var isPage: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        title = "JIT"
+        navigationItem.largeTitleDisplayMode = .never
+
+        // A shortcut can flip Direct Connect and Start for JIT while this page is showing.
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: JitRoute.settingsDidChange, object: nil, queue: .main
+            ) { [weak self] _ in self?.reload() })
+
+        #if TCTISH_TUNNEL
+            // AppStatus reads VPN settings again on the way back to tctiSH, and a change it finds
+            // posts `didChange`, which reloads the page.
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: BundledTunnel.didChange, object: nil, queue: .main
+                ) { [weak self] _ in self?.reload() })
+            BundledTunnel.load()
+        #endif
+    }
+
+    fileprivate override func buildSections() -> [SettingsSection] {
+        var sections = [directConnectSection()]
+
+        #if TCTISH_TUNNEL
+            sections.append(tunnelSection())
+        #endif
+
+        sections.append(
+            SettingsSection(
+                header: "Loopback",
+                footer: "Loopback controls how the app finds the tunnel it needs for JIT.",
+                rows: [
+                    SettingsRow(
+                        id: "loopback",
+                        title: "Loopback",
+                        detail: LoopbackSettingsViewController.summary,
+                        symbol: "arrow.uturn.backward.circle",
+                        accessory: .disclosure,
+                        select: { [weak self] in self?.push(LoopbackSettingsViewController()) })
+                ]))
+
+        return sections
+    }
+
+    // MARK: Direct Connect
+
+    private func directConnectSection() -> SettingsSection {
+        SettingsSection(
+            header: "Direct Connect",
+            footer:
+                "Direct Connect reaches this device's debugging service with no loopback. Requires Wi-Fi or Personal Hotspot to be enabled, and is used ahead of any loopback when enabled and working.",
+            rows: [
+                SettingsRow(
+                    id: "direct-connect",
+                    title: "Direct Connect",
+                    symbol: "point.3.connected.trianglepath.dotted",
+                    toggle: ToggleValue(
+                        isOn: AppSetting.directConnect.bool,
+                        commit: { [weak self] isOn in self?.directConnectChanged(isOn) })),
+                SettingsRow(
+                    id: "direct-record",
+                    title: "Classic Pairing File",
+                    detail: DirectLockdown.hasPairing ? "Present" : "Missing",
+                    symbol: "key",
+                    select: { [weak self] in self?.importDirectRecord() }),
+            ])
+    }
+
+    /// Turns Direct Connect on or off. If enabled but with no Classic pairing
+    /// file it will ask for one. It remains disabled unless one is provided.
+    private func directConnectChanged(_ isOn: Bool) {
+        guard isOn, !DirectLockdown.hasPairing else {
+            JitRoute.setDirectConnect(isOn)
+            return
+        }
+
+        let alert = UIAlertController(
+            title: "Classic Pairing File",
+            message: "Direct Connect needs a Classic pairing file. Choose one to turn it on.",
+            preferredStyle: .alert)
+        alert.addAction(
+            UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.reload() })
+        alert.addAction(
+            UIAlertAction(title: "Choose File", style: .default) { [weak self] _ in
+                self?.importDirectRecord(turningOn: true)
+            })
+        present(alert, animated: true)
+    }
+
+    /// Asks for a Classic pairing file, and turns Direct Connect on once it's
+    /// in if `turningOn`.
+    private func importDirectRecord(turningOn: Bool = false) {
+        // The import waits on a picker presented from the main thread, so it can't run there.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = DirectLockdown.importPairing()
+
+            DispatchQueue.main.async { [weak self] in
+                switch result {
+                case .imported:
+                    DirectFailure.forget()
+                    if turningOn {
+                        JitRoute.setDirectConnect(true)
+                    } else {
+                        NotificationCenter.default.post(
+                            name: JitRoute.settingsDidChange, object: nil)
+                    }
+
+                    // Any offer of a loopback pairing file is moot now, and the device can be
+                    // prepared over the direct route.
+                    if AppSetting.directConnect.bool { JitEnablement.pairingFileArrived() }
+                case .cancelled:
+                    break
+                case .failed(let reason):
+                    self?.showAlert(title: "Couldn't Import Classic Pairing File", message: reason)
+                }
+                self?.reload()
+            }
+        }
+    }
+
+    #if TCTISH_TUNNEL
+        private func tunnelSection() -> SettingsSection {
+            var rows: [SettingsRow] = []
+
+            switch BundledTunnel.state {
+            case .loading:
+                rows.append(
+                    SettingsRow(
+                        id: "tunnel-status", title: "Status", detail: BundledTunnel.summary,
+                        symbol: "info.circle"))
+
+            case .absent:
+                rows.append(
+                    SettingsRow(
+                        id: "tunnel-add",
+                        title: "Add to VPN Settings",
+                        symbol: "plus.circle",
+                        select: { [weak self] in
+                            BundledTunnel.add { self?.report($0, doing: "Add Tunnel") }
+                        }))
+
+            case .present:
+                rows += [
+                    SettingsRow(
+                        id: "tunnel-running",
+                        title: BundledTunnel.name,
+                        symbol: "arrow.uturn.backward.circle",
+                        toggle: ToggleValue(
+                            isOn: BundledTunnel.isRunning,
+                            commit: { [weak self] isOn in
+                                BundledTunnel.setRunning(isOn) {
+                                    self?.report(
+                                        $0, doing: isOn ? "Turn On Tunnel" : "Turn Off Tunnel")
+                                }
+                            })),
+                    SettingsRow(
+                        id: "tunnel-status", title: "Status", detail: BundledTunnel.summary,
+                        symbol: "info.circle"),
+                    SettingsRow(
+                        id: "tunnel-starts-for-jit",
+                        title: "Start for JIT",
+                        symbol: "bolt",
+                        toggle: ToggleValue(
+                            isOn: AppSetting.tunnelStartsForJit.bool,
+                            commit: { BundledTunnel.setStartsForJit($0) })),
+                    SettingsRow(
+                        id: "tunnel-remove",
+                        title: "Remove from VPN Settings",
+                        symbol: "minus.circle",
+                        select: { [weak self] in
+                            BundledTunnel.remove { self?.report($0, doing: "Remove Tunnel") }
+                        },
+                        isDestructive: true),
+                ]
+            }
+
+            // Said here as well as in the pill, which brings people to this page.
+            if BundledTunnel.overridesPin, let pinned = TunnelProbe.pinnedInterfaceAddress {
+                rows.append(
+                    SettingsRow(
+                        id: "tunnel-overrides-pin",
+                        title: "Pinned Interface Ignored",
+                        detail: pinned,
+                        symbol: "exclamationmark.triangle",
+                        accessory: .disclosure,
+                        select: { [weak self] in self?.push(LoopbackSettingsViewController()) }))
+            }
+
+            return SettingsSection(
+                header: "Bundled Tunnel",
+                footer:
+                    "A bundle tunnel that provides loopback for enabling JIT. Once added to the device's VPN configuration, it can be toggled here or there. Start for JIT turns it during app launch if required. While it's on, JIT will ignore Pinned Interface.",
+                rows: rows)
+        }
+
+        /// Says what went wrong, if anything did, and reloads the rows so that
+        /// a switch whose change failed flips back.
+        private func report(_ error: Error?, doing action: String) {
+            guard let error else { return }
+            reload()
+            Log.network.warn(
+                "tunnel: couldn't \(action.lowercased()): \(error.localizedDescription)")
+            showAlert(title: "Couldn't \(action)", message: error.localizedDescription)
+        }
+    #endif
+}
+
 // MARK: - Loopback
 
 /// Settings for the loopback, the tunnel JIT reaches the device through: which
 /// tunnel it is.
 private final class LoopbackSettingsViewController: SettingsListViewController {
 
-    /// What the row on the Virtual Machine page says.
+    /// What the Loopback row on the JIT page under Network says.
     static var summary: String {
         if let pinned = TunnelProbe.pinnedInterfaceAddress { return pinned }
         return AppSetting.loopbackPinned.bool ? "No Valid Address" : "Any Tunnel"
@@ -2881,7 +3141,8 @@ private final class ThemeEditorViewController: SettingsListViewController {
 
 // MARK: - Security
 
-/// What programs in Linux may reach beyond it: for now, the clipboard.
+/// What may reach across tctiSH's edges: programs in Linux reading the
+/// clipboard, and Shortcuts running tctiSH's actions.
 private final class SecuritySettingsViewController: SettingsListViewController {
 
     fileprivate override var isPage: Bool { true }
@@ -2907,7 +3168,21 @@ private final class SecuritySettingsViewController: SettingsListViewController {
                         toggle: ToggleValue(
                             isOn: AppSetting.allowClipboardRead.bool,
                             commit: { AppSetting.allowClipboardRead.set($0) }))
-                ])
+                ]),
+
+            SettingsSection(
+                header: "Shortcuts",
+                footer:
+                    "Shortcuts and Siri can run tctiSH's actions without opening tctiSH. Disable this setting to prevent them from executing.",
+                rows: [
+                    SettingsRow(
+                        id: "allow-shortcut-actions",
+                        title: "Let Shortcuts Run Actions",
+                        symbol: "square.stack.3d.up",
+                        toggle: ToggleValue(
+                            isOn: AppSetting.allowShortcutActions.bool,
+                            commit: { AppSetting.allowShortcutActions.set($0) }))
+                ]),
         ]
     }
 }
@@ -3185,6 +3460,13 @@ private final class DebugToolsViewController: SettingsListViewController {
     /// When a memory warning was last simulated, this process.
     private static var lastMemoryWarning: Date?
 
+    /// Set while the direct route probe runs, so it can't be started twice.
+    private static var probingDirectRoute = false
+
+    /// The id of the direct trial running, if one is. Only one runs at a time,
+    /// as it can wait on the device.
+    private static var directTrial: String?
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -3225,6 +3507,26 @@ private final class DebugToolsViewController: SettingsListViewController {
                         symbol: "key",
                         select: hasPairingFile
                             ? { [weak self] in self?.confirmPairingDeletion() } : nil),
+                ]),
+
+            SettingsSection(
+                header: "Direct Route",
+                footer:
+                    "Direct Route Probe tries reaching this device's lockdown and RemotePairing "
+                    + "services with no loopback. Start Direct Session tries using Direct Connect's "
+                    + "Classic pairing file to reach CoreDeviceProxy.",
+                rows: [
+                    SettingsRow(
+                        id: "direct-route-probe",
+                        title: "Direct Route Probe",
+                        detail: Self.probingDirectRoute ? "Probing…" : nil,
+                        symbol: "point.3.connected.trianglepath.dotted",
+                        select: Self.probingDirectRoute
+                            ? nil : { [weak self] in self?.probeDirectRoute() }),
+                    directTrialRow(
+                        "direct-session", title: "Start Direct Session", symbol: "bolt.horizontal",
+                        detail: DirectLockdown.hasPairing ? nil : "No Classic Pairing File",
+                        trial: DirectLockdown.hasPairing ? DirectLockdown.startSession : nil),
                 ]),
 
             SettingsSection(
@@ -3320,6 +3622,75 @@ private final class DebugToolsViewController: SettingsListViewController {
         ]
     }
 
+    // MARK: Direct route
+
+    /// Runs the direct route probe, then shows its report on whichever Debug
+    /// Tools screen is up by then.
+    private func probeDirectRoute() {
+        Self.probingDirectRoute = true
+        reload()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            DirectRouteProbe.run()
+
+            DispatchQueue.main.async {
+                Self.probingDirectRoute = false
+                guard let screen = Self.onScreen else { return }
+                screen.reload()
+
+                let report = DirectRouteProbe.reportURL
+                screen.push(
+                    LogViewerViewController(
+                        title: "Direct Route", parts: [(heading: "direct route", file: report)],
+                        files: [report]))
+            }
+        }
+    }
+
+    /// A row that runs a `DirectLockdown` trial, or nil `trial` while it can't
+    /// run.
+    private func directTrialRow(
+        _ id: String, title: String, symbol: String, detail: String? = nil,
+        trial: (() throws -> String)?
+    ) -> SettingsRow {
+        let isRunning = Self.directTrial == id
+        let canStart = trial != nil && Self.directTrial == nil
+        return SettingsRow(
+            id: id,
+            title: title,
+            detail: isRunning ? "Working…" : detail,
+            symbol: symbol,
+            select: canStart
+                ? { [weak self] in
+                    guard let trial else { return }
+                    self?.runDirectTrial(id, title: title, trial: trial)
+                } : nil)
+    }
+
+    /// Runs a trial off the main thread, then says how it went on whichever
+    /// Debug Tools screen is up by then.
+    private func runDirectTrial(_ id: String, title: String, trial: @escaping () throws -> String) {
+        Self.directTrial = id
+        reload()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let message: String
+            do {
+                message = try trial()
+            } catch {
+                message = "\(error)"
+                Log.network.warn("direct: \(title) failed: \(error)")
+            }
+
+            DispatchQueue.main.async {
+                Self.directTrial = nil
+                guard let screen = Self.onScreen else { return }
+                screen.reload()
+                screen.showAlert(title: title, message: message)
+            }
+        }
+    }
+
     // MARK: Pairing file
 
     private func confirmPairingDeletion() {
@@ -3376,8 +3747,8 @@ private final class DebugToolsViewController: SettingsListViewController {
     }
 
     private func removeAll() {
-        // Removing goes through the same tunnel as JIT, so it needs the same pairing file.
-        guard let pairingData = JitPairingFile.read() else {
+        // Removing goes the same way as JIT, so it needs the same pairing file.
+        guard JitPairingFile.exists || DirectLockdown.hasPairing else {
             showAlert(
                 title: "No Pairing File", message: "Removing a DDI needs the pairing file JIT uses."
             )
@@ -3392,7 +3763,9 @@ private final class DebugToolsViewController: SettingsListViewController {
         weak let sheet = navigationController
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = DdiPreparation.removeAll(pairingData: pairingData)
+            let outcome =
+                JitRoute.current().map(DdiPreparation.removeAll)
+                ?? .failed("No pairing file for the way JIT reaches the device.")
 
             DispatchQueue.main.async {
                 Self.removing = false
@@ -3423,6 +3796,7 @@ private final class JitStatusViewController: SettingsListViewController {
 
     /// What the checks that need the device found, or nil while they run.
     private struct DeviceChecks {
+        var route: String
         var tunnel: String
         var ddi: String
     }
@@ -3455,9 +3829,8 @@ private final class JitStatusViewController: SettingsListViewController {
         checks = nil
         reload()
 
-        let pairingData = JitPairingFile.read()
-
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let direct = JitRoute.direct()
             let probe = TunnelProbe.probeAndReport()
 
             let tunnel: String
@@ -3470,23 +3843,27 @@ private final class JitStatusViewController: SettingsListViewController {
                 tunnel = "Not connected"
             }
 
+            // The route JIT would take now, which the DDI check goes by.
+            let route = direct ?? (probe.isAvailable ? JitRoute.loopback() : nil)
+            let routeName =
+                direct.flatMap { $0.directAddress.map { "Direct Connect (\($0))" } }
+                ?? (route == nil ? "None" : "Loopback")
+
             let ddi: String
-            if !probe.isAvailable {
-                ddi = "Unknown: no tunnel"
-            } else if let pairingData {
+            if let route {
                 do {
-                    ddi =
-                        try DdiPreparation.isMounted(pairingData: pairingData)
-                        ? "Mounted" : "Not mounted"
+                    ddi = try DdiPreparation.isMounted(route: route) ? "Mounted" : "Not mounted"
                 } catch {
                     ddi = "Unknown: \(error.localizedDescription)"
                 }
+            } else if !probe.isAvailable {
+                ddi = "Unknown: no tunnel"
             } else {
                 ddi = "Unknown: no pairing file"
             }
 
             DispatchQueue.main.async {
-                self?.checks = DeviceChecks(tunnel: tunnel, ddi: ddi)
+                self?.checks = DeviceChecks(route: routeName, tunnel: tunnel, ddi: ddi)
                 self?.checking = false
                 self?.reload()
             }
@@ -3551,6 +3928,8 @@ private final class JitStatusViewController: SettingsListViewController {
                     SettingsRow(
                         id: "txm", title: "TXM", detail: TxmPresence.current.description.capitalized
                     ),
+                    SettingsRow(
+                        id: "route", title: "Route", detail: checks?.route ?? "Checking…"),
                     SettingsRow(
                         id: "tunnel", title: "Loopback", detail: checks?.tunnel ?? "Checking…"),
                     SettingsRow(
@@ -3844,7 +4223,8 @@ private final class LogsViewController: SettingsListViewController {
     }
 
     fileprivate override func buildSections() -> [SettingsSection] {
-        [
+        var sections: [SettingsSection] = []
+        sections.append(
             SettingsSection(
                 header: nil,
                 footer: "The last few launches. Each has tctiSH's log, and whatever was "
@@ -3860,8 +4240,44 @@ private final class LogsViewController: SettingsListViewController {
                         accessory: .disclosure,
                         select: { [weak self] in self?.push(LogViewerViewController(launch: launch))
                         })
-                })
-        ]
+                }))
+
+        #if TCTISH_TUNNEL
+            if let tunnelLog = Self.tunnelLog {
+                sections.append(
+                    SettingsSection(
+                        header: nil,
+                        footer: "The bundled tunnel runs separately from tctiSH, so it keeps a "
+                            + "single log rather than one per launch.",
+                        rows: [
+                            SettingsRow(
+                                id: "tunnel-log",
+                                title: "Bundled Tunnel",
+                                accessory: .disclosure,
+                                select: { [weak self] in
+                                    self?.push(
+                                        LogViewerViewController(
+                                            title: "Bundled Tunnel",
+                                            parts: [(heading: "tunnel", file: tunnelLog)],
+                                            files: Self.existing(tunnelLog)))
+                                })
+                        ]))
+            }
+        #endif
+
+        return sections
+    }
+
+    #if TCTISH_TUNNEL
+        /// The bundled tunnel's log, or nil if the app group can't be reached.
+        private static var tunnelLog: URL? {
+            TunnelLogFile.url(forApp: Bundle.main.bundleIdentifier ?? "io.ara.tctiSH")
+        }
+    #endif
+
+    /// Those of a log's parts that exist, the older first.
+    private static func existing(_ file: URL) -> [URL] {
+        [LogFile.older(file), file].filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// Whether either part of `file` has anything in it.
@@ -3874,21 +4290,43 @@ private final class LogsViewController: SettingsListViewController {
     }
 
     private func shareAll() {
-        share(
-            LogFile.launches().flatMap(\.files),
-            from: navigationItem.rightBarButtonItem)
+        var files = LogFile.launches().flatMap(\.files)
+        #if TCTISH_TUNNEL
+            files += Self.tunnelLog.map(Self.existing) ?? []
+        #endif
+        share(files, from: navigationItem.rightBarButtonItem)
     }
 }
 
-/// One launch's log and stderr, as text.
+/// Log files as text, each under a heading: one launch's log and stderr, or the
+/// bundled tunnel's log.
 private final class LogViewerViewController: UIViewController {
 
-    private let launch: LogFile.Launch
+    /// A file, and the heading it is shown under.
+    typealias Part = (heading: String, file: URL)
+
+    private let screenTitle: String
+    private let parts: [Part]
+
+    /// What sharing sends: every file the parts have, older ones included.
+    private let files: [URL]
+
     private let textView = UITextView()
 
-    init(launch: LogFile.Launch) {
-        self.launch = launch
+    init(title: String, parts: [Part], files: [URL]) {
+        screenTitle = title
+        self.parts = parts
+        self.files = files
         super.init(nibName: nil, bundle: nil)
+    }
+
+    convenience init(launch: LogFile.Launch) {
+        self.init(
+            title: launch.isCurrent ? "This Launch" : debugTimeFormat.string(from: launch.started),
+            parts: [
+                (heading: "tctiSH", file: launch.log), (heading: "stderr", file: launch.stderr),
+            ],
+            files: launch.files)
     }
 
     required init?(coder: NSCoder) {
@@ -3898,11 +4336,11 @@ private final class LogViewerViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        title = launch.isCurrent ? "This Launch" : debugTimeFormat.string(from: launch.started)
+        title = screenTitle
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             image: UIImage(systemName: "square.and.arrow.up"),
-            primaryAction: UIAction { [weak self] _ in self?.shareLaunch() })
+            primaryAction: UIAction { [weak self] _ in self?.shareFiles() })
 
         view.backgroundColor = .systemBackground
 
@@ -3923,9 +4361,8 @@ private final class LogViewerViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
 
-        textView.text =
-            Self.titled("tctiSH", contents: launch.log) + "\n\n"
-            + Self.titled("stderr", contents: launch.stderr)
+        textView.text = parts.map { Self.titled($0.heading, contents: $0.file) }
+            .joined(separator: "\n\n")
 
         // The end is where a launch that went wrong says so.
         textView.layoutIfNeeded()
@@ -3955,8 +4392,8 @@ private final class LogViewerViewController: UIViewController {
         return "── \(title) ──\n\(note)\(text.isEmpty ? "(empty)" : text)"
     }
 
-    private func shareLaunch() {
-        share(launch.files, from: navigationItem.rightBarButtonItem)
+    private func shareFiles() {
+        share(files, from: navigationItem.rightBarButtonItem)
     }
 }
 

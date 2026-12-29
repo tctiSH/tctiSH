@@ -349,15 +349,16 @@ enum Backend {
             return finishPreparing(debugger: true)
         }
 
-        guard let pairingData = JitPairingFile.read() else {
-            return "no pairing file"
+        guard let route = JitRoute.current() else {
+            return JitRoute.isDirectSetUp
+                ? "Direct Connect couldn't reach this device" : "no pairing file"
         }
 
         let started = Date()
         let declined = Latch()
 
         // Returns once QEMU has let the debugger go, which the preparation below does.
-        JITHelperClient.enable(pairingData: pairingData, targetPID: getpid()) { reply in
+        JITHelperClient.enable(route: route, targetPID: getpid()) { reply in
             Log.jit.note("backend: helper returned \(reply?.detail ?? "nothing")")
 
             guard let reply, reply.outcome == .succeeded else {
@@ -372,7 +373,7 @@ enum Backend {
                     case .running, .finished(true, _): return
                     case .idle, .finished(false, _): break
                     }
-                    JitEnablement.prepareInBackground(pairingData: pairingData)
+                    JitEnablement.prepareInBackground(route: route)
                 }
                 return
             }
@@ -585,6 +586,7 @@ enum Backend {
             return true
         #else
             if jit_debugger_tracing() { return true }
+            if JitRoute.direct() != nil { return true }
             return JitPairingFile.exists && TunnelProbe.probeAndReport().isAvailable
         #endif
     }

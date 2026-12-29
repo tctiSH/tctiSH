@@ -1,0 +1,13 @@
+[package]
+name = "pairing-file"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Generates a Classic pairing file for a device over USB, used by tctiSH's Direct Connect functionality"
+
+[dependencies]
+# The idevice source build_idevice.sh checks out, so the record is made by the same idevice the app
+# runs.
+idevice = { path = "../../build-idevice/source/idevice", default-features = false, features = ["rustcrypto", "pair", "usbmuxd"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }

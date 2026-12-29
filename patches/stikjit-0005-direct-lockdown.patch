@@ -1,0 +1,488 @@
+diff --git a/Sources/DDISession.swift b/Sources/DDISession.swift
+index 756b4d6..20e794c 100644
+--- a/Sources/DDISession.swift
++++ b/Sources/DDISession.swift
+@@ -18,7 +18,25 @@ final class DDISession {
+     private struct Tunnel {
+         var adapter: OpaquePointer?
+         var handshake: OpaquePointer?
++
++        /// Set for a tunnel opened directly. It owns the adapter and
++        /// handshake, so `free` closes it instead, and keeping it keeps its
++        /// heartbeat answered.
++        var direct: DirectTunnel?
++
++        init() {}
++
++        init(direct: DirectTunnel) {
++            self.direct = direct
++            adapter = direct.adapter
++            handshake = direct.handshake
++        }
++
+         func free() {
++            if let direct {
++                direct.close()
++                return
++            }
+             if let handshake { rsd_handshake_free(handshake) }
+             if let adapter { adapter_free(adapter) }
+         }
+@@ -320,6 +338,11 @@ final class DDISession {
+     }
+ 
+     private func makeTunnel() throws -> Tunnel {
++        if let address = configuration.directAddress {
++            return Tunnel(direct: try DirectTunnel(
++                pairingFilePath: pairingFilePath, address: address, timeout: configuration.connectionTimeout))
++        }
++
+         let pairing = try openPairingFile()
+         defer { rp_pairing_file_free(pairing) }
+ 
+diff --git a/Sources/DirectTunnel.swift b/Sources/DirectTunnel.swift
+new file mode 100644
+index 0000000..dcdb78d
+--- /dev/null
++++ b/Sources/DirectTunnel.swift
+@@ -0,0 +1,320 @@
++import Darwin
++import Foundation
++@_implementationOnly import idevice
++
++/// A tunnel to this device's developer services that needs no loopback VPN.
++///
++/// From iOS 26.4, lockdownd accepts connections from this device's Wi-Fi or
++/// Personal Hotspot address, and an IPv4-mapped IPv6 address on a dual-stack
++/// socket gets past the sandbox's rule against apps reaching it. With a Classic
++/// pairing record, a lockdown session there starts CoreDeviceProxy, whose
++/// tunnel carries RSD and everything behind it: the services RemotePairing's
++/// tunnel carries over the loopback.
++///
++/// lockdownd closes its services to a connection that isn't over USB unless
++/// its heartbeat is answered, which usbmuxd does when a Mac is the host. So the
++/// tunnel answers it for as long as it is open.
++final class DirectTunnel {
++
++    private(set) var adapter: OpaquePointer?
++    private(set) var handshake: OpaquePointer?
++
++    /// The lockdown session the services were started from, kept for as long
++    /// as they are used.
++    private var lockdown: OpaquePointer?
++
++    private let sockets = Sockets()
++
++    /// The least time opening is given. It takes a TLS session and four
++    /// round trips to the device, so a deadline meant for one connection is
++    /// too short for it.
++    static let minimumOpenTime: TimeInterval = 15
++
++    /// Opens the tunnel to `address`, this device's local IPv4 address, with
++    /// the Classic pairing record at `pairingFilePath`, saying how far it got
++    /// through `progress`. Gives up after `timeout`, or `minimumOpenTime` if
++    /// that is longer, as idevice has no read timeout of its own.
++    init(pairingFilePath: String,
++         address: String,
++         timeout: TimeInterval,
++         progress: @escaping (String) -> Void = { _ in }) throws {
++        var local = in_addr()
++        guard inet_pton(AF_INET, address, &local) == 1 else {
++            throw StikJITError.device(code: -1, subCode: 0, message: "Not an IPv4 address: \(address)")
++        }
++
++        var pairing: OpaquePointer?
++        try IdeviceFFI.check("failed to read the Classic pairing record") {
++            pairingFilePath.withCString { idevice_pairing_file_read($0, &pairing) }
++        }
++        defer { idevice_pairing_file_free(pairing) }
++
++        let deadline = Date().addingTimeInterval(max(timeout, Self.minimumOpenTime))
++        let sockets = self.sockets
++        DispatchQueue.global().asyncAfter(deadline: .now() + deadline.timeIntervalSinceNow) {
++            sockets.expireUnlessOpen()
++        }
++
++        do {
++            try open(to: local, pairing: pairing, until: deadline, progress: progress)
++            // The deadline can pass as the last step finishes, shutting what it just opened.
++            guard sockets.markOpen() else {
++                throw StikJITError.device(code: -1, subCode: 0, message: "the direct tunnel timed out opening")
++            }
++        } catch {
++            close()
++            throw error
++        }
++    }
++
++    deinit {
++        close()
++    }
++
++    /// Frees the tunnel, and ends the heartbeat by shutting the sockets.
++    func close() {
++        if let handshake { rsd_handshake_free(handshake) }
++        if let adapter { adapter_free(adapter) }
++        if let lockdown { lockdownd_client_free(lockdown) }
++        handshake = nil
++        adapter = nil
++        lockdown = nil
++        sockets.closeAll()
++    }
++
++    private func open(to local: in_addr,
++                      pairing: OpaquePointer?,
++                      until deadline: Date,
++                      progress: (String) -> Void) throws {
++        let lockdownSocket = try connect(to: local, port: UInt16(LOCKDOWN_PORT), until: deadline)
++        // Takes over the socket; it only fails on a null argument.
++        try IdeviceFFI.check("failed to reach lockdown directly") { lockdownd_new(lockdownSocket, &lockdown) }
++        try IdeviceFFI.check("failed to start a lockdown session") { lockdownd_start_session(lockdown, pairing) }
++        progress("lockdown session started")
++
++        try startHeartbeat(to: local, pairing: pairing, until: deadline)
++        progress("heartbeat answered")
++
++        var proxyPort: UInt16 = 0
++        var ssl = false
++        try IdeviceFFI.check("failed to start CoreDeviceProxy") {
++            lockdownd_start_service(lockdown, "com.apple.internal.devicecompute.CoreDeviceProxy", &proxyPort, &ssl)
++        }
++        let proxySocket = try service(to: local, port: proxyPort, ssl: ssl, pairing: pairing, until: deadline)
++        progress("CoreDeviceProxy started on port \(proxyPort)\(ssl ? ", over TLS" : "")")
++
++        // core_device_proxy_new takes the socket, and core_device_proxy_create_tcp_adapter the
++        // proxy, even when they fail.
++        var proxy: OpaquePointer?
++        try IdeviceFFI.check("failed to open CoreDeviceProxy's tunnel") { core_device_proxy_new(proxySocket, &proxy) }
++        var rsdPort: UInt16 = 0
++        if let error = core_device_proxy_get_server_rsd_port(proxy, &rsdPort) {
++            core_device_proxy_free(proxy)
++            throw IdeviceFFI.consume(error, fallback: "failed to read the RSD port")
++        }
++        try IdeviceFFI.check("failed to start the software tunnel") {
++            core_device_proxy_create_tcp_adapter(proxy, &adapter)
++        }
++        progress("CoreDeviceProxy's tunnel up, RSD on port \(rsdPort)")
++
++        var stream: OpaquePointer?
++        try IdeviceFFI.check("failed to connect to RSD") { adapter_connect(adapter, rsdPort, &stream) }
++        try IdeviceFFI.check("failed the RSD handshake") { rsd_handshake_new(stream, &handshake) }
++        progress("RSD handshake done")
++    }
++
++    /// Starts lockdown's heartbeat, answers its first Marco, and goes on
++    /// answering on another thread until the sockets are shut.
++    private func startHeartbeat(to local: in_addr, pairing: OpaquePointer?, until deadline: Date) throws {
++        var port: UInt16 = 0
++        var ssl = false
++        try IdeviceFFI.check("failed to start lockdown's heartbeat") {
++            lockdownd_start_service(lockdown, "com.apple.mobile.heartbeat", &port, &ssl)
++        }
++        let socket = try service(to: local, port: port, ssl: ssl, pairing: pairing, until: deadline)
++
++        // Takes over the socket.
++        var heartbeat: OpaquePointer?
++        try IdeviceFFI.check("failed to start lockdown's heartbeat") { heartbeat_new(socket, &heartbeat) }
++
++        // The device sends the first Marco at once, and how long until the next.
++        var interval: UInt64 = 10
++        let grace: UInt64 = 5
++        if let error = heartbeat_get_marco(heartbeat, interval + grace, &interval) {
++            heartbeat_client_free(heartbeat)
++            throw IdeviceFFI.consume(error, fallback: "lockdown's heartbeat sent no Marco")
++        }
++        if let error = heartbeat_send_polo(heartbeat) {
++            heartbeat_client_free(heartbeat)
++            throw IdeviceFFI.consume(error, fallback: "failed to answer lockdown's heartbeat")
++        }
++
++        let answering = heartbeat
++        let firstInterval = interval
++        Thread.detachNewThread {
++            var interval = firstInterval
++            while true {
++                if let error = heartbeat_get_marco(answering, interval + grace, &interval) {
++                    idevice_error_free(error)
++                    break
++                }
++                if let error = heartbeat_send_polo(answering) {
++                    idevice_error_free(error)
++                    break
++                }
++            }
++            heartbeat_client_free(answering)
++        }
++    }
++
++    /// A connection to a service lockdown started, with TLS if it asked for
++    /// it.
++    private func service(to local: in_addr,
++                         port: UInt16,
++                         ssl: Bool,
++                         pairing: OpaquePointer?,
++                         until deadline: Date) throws -> OpaquePointer? {
++        let socket = try connect(to: local, port: port, until: deadline)
++        if ssl, let error = idevice_start_session(socket, pairing, false) {
++            idevice_free(socket)
++            throw IdeviceFFI.consume(error, fallback: "failed to start TLS with a lockdown service")
++        }
++        return socket
++    }
++
++    /// An idevice connection to `port` at `local`, made as an IPv4-mapped IPv6
++    /// address, which is what gets past the sandbox.
++    private func connect(to local: in_addr, port: UInt16, until deadline: Date) throws -> OpaquePointer? {
++        let descriptor = try Self.mappedSocket(to: local, port: port, until: deadline)
++
++        // idevice keeps a duplicate of the descriptor. This one is kept to shut, which ends the
++        // duplicate's reads too, and closed with the tunnel.
++        guard sockets.add(descriptor) else {
++            Darwin.close(descriptor)
++            throw StikJITError.device(code: -1, subCode: 0, message: "the direct tunnel timed out opening")
++        }
++        var device: OpaquePointer?
++        try IdeviceFFI.check("failed to adopt a socket") { idevice_from_fd(descriptor, "StikJIT", &device) }
++        return device
++    }
++
++    /// A connected socket, made without blocking past `deadline`: an address
++    /// gone stale with a network change could otherwise hold a connect for
++    /// more than a minute.
++    private static func mappedSocket(to local: in_addr, port: UInt16, until deadline: Date) throws -> Int32 {
++        let descriptor = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP)
++        guard descriptor >= 0 else { throw socketError("socket") }
++
++        func fail(_ step: String) -> StikJITError {
++            let error = socketError(step)
++            Darwin.close(descriptor)
++            return error
++        }
++
++        var one: Int32 = 1
++        var zero: Int32 = 0
++        let size = socklen_t(MemoryLayout<Int32>.size)
++        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, size) == 0,
++              setsockopt(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, &zero, size) == 0
++        else { throw fail("setsockopt") }
++
++        // idevice makes its duplicate non-blocking anyway, and the two share this flag.
++        let flags = fcntl(descriptor, F_GETFL)
++        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw fail("fcntl") }
++
++        // ::ffff:a.b.c.d
++        var destination = sockaddr_in6()
++        destination.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
++        destination.sin6_family = sa_family_t(AF_INET6)
++        destination.sin6_port = port.bigEndian
++        withUnsafeMutableBytes(of: &destination.sin6_addr) { bytes in
++            bytes[10] = 0xff
++            bytes[11] = 0xff
++            withUnsafeBytes(of: local.s_addr) { ipv4 in
++                for index in 0..<4 { bytes[12 + index] = ipv4[index] }
++            }
++        }
++
++        let result = withUnsafePointer(to: &destination) {
++            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
++                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
++            }
++        }
++        if result != 0 {
++            guard errno == EINPROGRESS else { throw fail("connect to port \(port)") }
++
++            let remaining = Int32(max(deadline.timeIntervalSinceNow, 0) * 1000)
++            var poller = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
++            let ready = poll(&poller, 1, remaining)
++            guard ready > 0 else {
++                if ready == 0 { errno = ETIMEDOUT }
++                throw fail("connect to port \(port)")
++            }
++
++            var pending: Int32 = 0
++            var length = size
++            guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &pending, &length) == 0 else {
++                throw fail("connect to port \(port)")
++            }
++            guard pending == 0 else {
++                errno = pending
++                throw fail("connect to port \(port)")
++            }
++        }
++        return descriptor
++    }
++
++    private static func socketError(_ step: String) -> StikJITError {
++        StikJITError.device(code: errno, subCode: 0, message: "\(step): \(String(cString: strerror(errno)))")
++    }
++
++    /// The tunnel's sockets, so they can be shut: when opening takes too
++    /// long, and when the tunnel closes.
++    private final class Sockets {
++        private let lock = NSLock()
++        private var descriptors: [Int32] = []
++        private var isOpen = false
++        private var isOver = false
++
++        /// Keeps `descriptor`, or says it is too late to.
++        func add(_ descriptor: Int32) -> Bool {
++            lock.lock()
++            defer { lock.unlock() }
++            guard !isOver else { return false }
++            descriptors.append(descriptor)
++            return true
++        }
++
++        /// Marks the tunnel open, so the deadline no longer applies. False if
++        /// the deadline came first and shut the sockets.
++        func markOpen() -> Bool {
++            lock.lock()
++            defer { lock.unlock() }
++            guard !isOver else { return false }
++            isOpen = true
++            return true
++        }
++
++        /// Shuts every socket if the tunnel isn't open yet, which fails
++        /// whatever idevice is waiting on.
++        func expireUnlessOpen() {
++            lock.lock()
++            defer { lock.unlock() }
++            guard !isOpen, !isOver else { return }
++            isOver = true
++            descriptors.forEach { shutdown($0, SHUT_RDWR) }
++        }
++
++        /// Shuts and closes every socket, once nothing uses them.
++        func closeAll() {
++            lock.lock()
++            defer { lock.unlock() }
++            isOver = true
++            descriptors.forEach {
++                shutdown($0, SHUT_RDWR)
++                Darwin.close($0)
++            }
++            descriptors = []
++        }
++    }
++}
+diff --git a/Sources/JITSession.swift b/Sources/JITSession.swift
+index 1b20dcb..13aa2bd 100644
+--- a/Sources/JITSession.swift
++++ b/Sources/JITSession.swift
+@@ -6,7 +6,25 @@ final class JITSession {
+     struct Tunnel {
+         var adapter: OpaquePointer?
+         var handshake: OpaquePointer?
++
++        /// Set for a tunnel opened directly. It owns the adapter and
++        /// handshake, so `free` closes it instead, and keeping it keeps its
++        /// heartbeat answered.
++        var direct: DirectTunnel?
++
++        init() {}
++
++        init(direct: DirectTunnel) {
++            self.direct = direct
++            adapter = direct.adapter
++            handshake = direct.handshake
++        }
++
+         func free() {
++            if let direct {
++                direct.close()
++                return
++            }
+             if let handshake { rsd_handshake_free(handshake) }
+             if let adapter { adapter_free(adapter) }
+         }
+@@ -76,6 +94,11 @@ final class JITSession {
+     }
+ 
+     private func makeTunnel() throws -> Tunnel {
++        if let address = configuration.directAddress {
++            return Tunnel(direct: try DirectTunnel(
++                pairingFilePath: pairingFilePath, address: address, timeout: configuration.connectionTimeout))
++        }
++
+         let pairing = try openPairingFile()
+         defer { rp_pairing_file_free(pairing) }
+ 
+diff --git a/Sources/StikJIT+Direct.swift b/Sources/StikJIT+Direct.swift
+new file mode 100644
+index 0000000..4e62f5d
+--- /dev/null
++++ b/Sources/StikJIT+Direct.swift
+@@ -0,0 +1,30 @@
++import Foundation
++@_implementationOnly import idevice
++
++extension StikJIT {
++
++    /// Opens a direct tunnel, as JIT does with `Configuration.directAddress`
++    /// set, and lists the services RSD offers through it, saying how far it got
++    /// through `progress`. For finding out where Direct Connect stops working.
++    ///
++    /// `pairingFile` is a Classic pairing record, and `address` this device's
++    /// Wi-Fi or Personal Hotspot address. Blocks, for up to `timeout` or
++    /// `DirectTunnel.minimumOpenTime`, whichever is longer.
++    public static func directServices(pairingFile: URL,
++                                      address: String,
++                                      timeout: TimeInterval = 5,
++                                      progress: @escaping (String) -> Void = { _ in }) throws -> [String] {
++        let tunnel = try DirectTunnel(
++            pairingFilePath: pairingFile.path, address: address, timeout: timeout, progress: progress)
++        defer { tunnel.close() }
++
++        var services: UnsafeMutablePointer<CRsdServiceArray>?
++        try IdeviceFFI.check("failed to list RSD's services") { rsd_get_services(tunnel.handshake, &services) }
++        defer { rsd_free_services(services) }
++
++        guard let services else { return [] }
++        return (0..<services.pointee.count).compactMap { index in
++            services.pointee.services[index].name.map { String(cString: $0) }
++        }
++    }
++}
+diff --git a/Sources/StikJIT.swift b/Sources/StikJIT.swift
+index ddad7b1..e5bd75f 100644
+--- a/Sources/StikJIT.swift
++++ b/Sources/StikJIT.swift
+@@ -70,14 +70,24 @@ public enum StikJIT {
+ 
+         public var connectionTimeout: TimeInterval
+ 
++        /// This device's Wi-Fi or Personal Hotspot address, to reach lockdownd
++        /// at directly instead of RemotePairing through a loopback, or nil.
++        ///
++        /// With one, the pairing file is a Classic (lockdown) pairing record,
++        /// and `deviceAddress` and `rsdPort` go unused. See `DirectTunnel`.
++        public var directAddress: String?
++
+         public init(deviceAddress: String = "10.7.0.1",
+                     rsdPort: UInt16 = 49152,
+                     automaticallyDiscoverRSDPort: Bool? = nil,
+-                    connectionTimeout: TimeInterval = 5) {
++                    connectionTimeout: TimeInterval = 5,
++                    directAddress: String? = nil) {
+             self.deviceAddress = deviceAddress
+             self.rsdPort = rsdPort
+-            self.automaticallyDiscoverRSDPort = automaticallyDiscoverRSDPort ?? (rsdPort == 49152)
++            self.automaticallyDiscoverRSDPort =
++                directAddress == nil && (automaticallyDiscoverRSDPort ?? (rsdPort == 49152))
+             self.connectionTimeout = connectionTimeout
++            self.directAddress = directAddress
+         }
+ 
+         public static var `default`: Configuration { Configuration() }
+@@ -146,7 +156,9 @@ public enum StikJIT {
+                                      progress: @escaping (PreparationStage) -> Void = { _ in }) -> JITReadiness {
+         progress(.checkingReachability)
+         let configuration = configuration.resolved()
+-        if let reason = EndpointProbe.failureReason(address: configuration.deviceAddress,
++        // A direct tunnel says why it can't open as it fails, so there is nothing to probe first.
++        if configuration.directAddress == nil,
++           let reason = EndpointProbe.failureReason(address: configuration.deviceAddress,
+                                                     port: configuration.rsdPort,
+                                                     timeout: configuration.connectionTimeout) {
+             return .unreachable(reason: reason)

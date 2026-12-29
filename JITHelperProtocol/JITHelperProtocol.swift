@@ -35,23 +35,28 @@ enum JITHelper {
     struct Request {
         var operation: Operation
 
-        /// Contents of the pairing file, not its path: the helper runs in a
-        /// separate container, so nothing the host can name is reachable from
-        /// there.
-        var pairingData: Data?
+        /// How to reach the device, pairing file included: its contents, not
+        /// its path, as the helper runs in a separate container, so nothing the
+        /// host can name is reachable from there.
+        var route: JitRoute?
 
         /// The process the debugger should attach to: the host, always.
         var targetPID: pid_t?
 
-        init(operation: Operation, pairingData: Data? = nil, targetPID: pid_t? = nil) {
+        init(operation: Operation, route: JitRoute? = nil, targetPID: pid_t? = nil) {
             self.operation = operation
-            self.pairingData = pairingData
+            self.route = route
             self.targetPID = targetPID
         }
 
         var userInfo: [String: Any] {
             var info: [String: Any] = [Key.operation: operation.rawValue]
-            if let pairingData { info[Key.pairingData] = pairingData }
+            if let route {
+                info[Key.pairingData] = route.pairingData
+                if let directAddress = route.directAddress {
+                    info[Key.directAddress] = directAddress
+                }
+            }
             if let targetPID { info[Key.targetPID] = Int(targetPID) }
             return info
         }
@@ -65,13 +70,16 @@ enum JITHelper {
             }
 
             self.operation = operation
-            self.pairingData = userInfo?[Key.pairingData] as? Data
+            self.route = (userInfo?[Key.pairingData] as? Data).map {
+                JitRoute(pairingData: $0, directAddress: userInfo?[Key.directAddress] as? String)
+            }
             self.targetPID = (userInfo?[Key.targetPID] as? Int).map(pid_t.init)
         }
 
         private enum Key {
             static let operation = "operation"
             static let pairingData = "pairingData"
+            static let directAddress = "directAddress"
             static let targetPID = "targetPID"
         }
     }
@@ -137,4 +145,22 @@ enum JITHelper {
             static let elapsed = "elapsed"
         }
     }
+}
+
+/// How StikJIT reaches this device's debugging services: through the loopback
+/// with the RemotePairing pairing file, or directly, with no loopback, with a
+/// Classic pairing record.
+struct JitRoute {
+
+    /// Contents of the pairing file the route uses.
+    var pairingData: Data
+
+    /// This device's Wi-Fi or Personal Hotspot address for the direct route, or
+    /// nil for the loopback.
+    var directAddress: String?
+
+    var isDirect: Bool { directAddress != nil }
+
+    /// The route in a word, for logs.
+    var name: String { isDirect ? "direct" : "loopback" }
 }

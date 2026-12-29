@@ -33,3 +33,7 @@ build-bench/
 
 # Sideloading package.
 build-ipa/
+build-ipa-tunnel/
+
+# Pairing records from `make pairing-file`, which hold private keys.
+build-pairing/

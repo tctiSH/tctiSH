@@ -145,6 +145,9 @@ final class AppStatus: NSObject {
         observeQuickActions()
         observeGuestZone()
         observeGuestSnapshotLoads()
+        #if TCTISH_TUNNEL
+            observeTunnelConfiguration()
+        #endif
 
         // Every moment someone could be told. Becoming active covers a launch that follows the
         // failed save and a return from the backgrounding that caused it, including the first
@@ -1249,6 +1252,72 @@ final class AppStatus: NSObject {
                 state: .symbol("exclamationmark.triangle.fill"),
                 duration: 8))
     }
+
+    // MARK: - Bundled tunnel
+
+    #if TCTISH_TUNNEL
+        private static let tunnelConfigurationKey = "tunnel-configuration"
+
+        /// Whether the Tunnel Configuration pill was swiped away. It stays
+        /// invisible until the issue it was reporting appears again.
+        private var tunnelConfigurationDismissed = false
+
+        /// Follows the bundled tunnel and the pinned interface to check for a
+        /// conflict between them.
+        private func observeTunnelConfiguration() {
+            let names = [
+                BundledTunnel.didChange, SettingsViewController.willOpen,
+                SettingsViewController.didClose,
+            ]
+            for name in names {
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+                    [weak self] notification in self?.reportTunnelConfiguration(notification)
+                }
+            }
+
+            // The tunnel is turned on and off in other apps too, so it's read again on the way
+            // back. A change found posts `didChange`, which the JIT page follows as well.
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { _ in BundledTunnel.load() }
+
+            // Reported once read, as the read may find nothing to change: another load may have
+            // read it first.
+            BundledTunnel.load { [weak self] in self?.reportTunnelConfiguration() }
+        }
+
+        private func reportTunnelConfiguration(_ notification: Notification? = nil) {
+            // Settings may still be on its way in or out as it says so.
+            let settingsOpen =
+                notification?.name == SettingsViewController.willOpen
+                || (notification?.name != SettingsViewController.didClose
+                    && SettingsViewController.isOpen)
+            if settingsOpen {
+                dismiss(key: Self.tunnelConfigurationKey)
+                return
+            }
+
+            guard BundledTunnel.overridesPin else {
+                tunnelConfigurationDismissed = false
+                dismiss(key: Self.tunnelConfigurationKey)
+                return
+            }
+            guard !tunnelConfigurationDismissed else { return }
+
+            present(
+                .init(
+                    key: Self.tunnelConfigurationKey,
+                    message: "Tunnel Configuration",
+                    state: .symbol("exclamationmark.triangle"),
+                    duration: nil,
+                    onTap: {
+                        guard let root = ViewController.active, root.presentedViewController == nil
+                        else { return }
+                        SettingsViewController.present(from: root, showing: .networkJit)
+                    },
+                    onSwipeAway: { [weak self] in self?.tunnelConfigurationDismissed = true }))
+        }
+    #endif
 
     // MARK: - Boot message
 

@@ -91,7 +91,7 @@ class JITHelperService: NSObject, NSExtensionRequestHandling {
         switch request.operation {
         case .enable:
             enable(
-                pairingData: request.pairingData,
+                route: request.route,
                 targetPID: request.targetPID,
                 into: &reply,
                 note: note)
@@ -111,12 +111,12 @@ class JITHelperService: NSObject, NSExtensionRequestHandling {
     /// TCG expecting to be able to JIT. If this is not done, the script will
     /// wait forever and hang the app.
     private func enable(
-        pairingData: Data?,
+        route: JitRoute?,
         targetPID: pid_t?,
         into reply: inout JITHelper.Reply,
         note: @escaping (String) -> Void
     ) {
-        guard let pairingData else {
+        guard let route else {
             reply.detail = "no pairing file, so JIT cannot be enabled"
             note(reply.detail)
             return
@@ -128,13 +128,14 @@ class JITHelperService: NSObject, NSExtensionRequestHandling {
             return
         }
 
+        note("route: \(route.name)")
         do {
-            try withPairingFile(pairingData) { pairingFile in
+            try withPairingFile(route.pairingData) { pairingFile in
                 // Ask before attaching. `enableJIT` would happily prepare the device for us, but
                 // preparing means downloading and mounting a developer disk image: minutes of work,
                 // finishing long after the host stopped waiting and booted without JIT.
                 let mounted = try StikJIT.isDDIMounted(
-                    pairingFile: pairingFile, configuration: .loopback)
+                    pairingFile: pairingFile, configuration: route.configuration)
                 reply.ddiMounted = mounted
 
                 guard mounted else {
@@ -147,7 +148,7 @@ class JITHelperService: NSObject, NSExtensionRequestHandling {
                 try StikJIT.enableJITOnPreparedDevice(
                     targetPID: targetPID,
                     pairingFile: pairingFile,
-                    configuration: .loopback,
+                    configuration: route.configuration,
                     script: .universal,
                     // Left to itself StikJIT only runs the script under TXM, and without TXM it
                     // attaches and detaches at once. On iOS 26 that is not enough: QEMU's code

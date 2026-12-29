@@ -35,6 +35,13 @@ APP_PROJECT       := tctiSH.xcodeproj/project.pbxproj
 # them only if they are missing, which is what CI wants as a fresh clone always looks stale.
 GUEST             ?= build
 
+# Which variant of the app `build` and `ipa` make. TUNNEL=off (the default) builds tctiSH; TUNNEL=on
+# builds tctiSH-Tunnel, which adds the bundled loopback tunnel. `build` needs a paid developer account
+# to sign it, and may register the tunnel's identifiers with that account; `ipa` signs ad hoc. See
+# project.yml.
+TUNNEL            ?= off
+APP_SCHEME         = $(if $(filter on,$(TUNNEL)),tctiSH-Tunnel,tctiSH)
+
 # Our QEMU, built for this Mac, which is what `boot-guest` runs. One build per backend:
 # build-macOS-arm64/qemu_{jit,tcti}. BACKEND picks which one a target means. The GC root keeps the
 # nix libraries those builds link against; see build_host_qemu.sh.
@@ -59,6 +66,9 @@ endif
 ifneq ($(filter build ipa,$(MAKECMDGOALS)),)
     ifeq ($(filter $(GUEST),build prebuilt),)
         $(error GUEST must be build or prebuilt, not '$(GUEST)')
+    endif
+    ifeq ($(filter $(TUNNEL),on off),)
+        $(error TUNNEL must be on or off, not '$(TUNNEL)')
     endif
 endif
 
@@ -303,9 +313,9 @@ endif
 # once someone has trusted it in the IDE. A command-line build has nobody to ask, so skips the check
 # instead.
 .PHONY: build
-build: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build the app for a generic iOS device (GUEST=prebuilt to skip rebuilding the guest images)
-	xcodebuild -project tctiSH.xcodeproj -scheme tctiSH -destination 'generic/platform=iOS' \
-		-skipPackagePluginValidation build
+build: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build the app for a generic iOS device (GUEST=prebuilt to skip rebuilding the guest images, TUNNEL=on for the bundled tunnel)
+	xcodebuild -project tctiSH.xcodeproj -scheme $(APP_SCHEME) -destination 'generic/platform=iOS' \
+		-skipPackagePluginValidation $(if $(filter on,$(TUNNEL)),-allowProvisioningUpdates) build
 
 # An IPA for sideloading, intended to be re-signed by the installing tool. It is built with no 
 # account at all, and then has the app's entitlements signed again onto it so they can be read back. 
@@ -314,28 +324,63 @@ build: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Bu
 #
 # The IPA's bundle identifier is set here, not read from Local.xcconfig, so it is the same whoever
 # builds it.
-IPA_BUILD     := build-ipa
-IPA_ARCHIVE   := $(IPA_BUILD)/tctiSH.xcarchive
-IPA_APP       := $(IPA_ARCHIVE)/Products/Applications/tctiSH.app
+#
+# With TUNNEL=on, the tunnel extension is signed ad hoc with its entitlements first, as the app's
+# signature seals what it contains. The app group in both entitlements files is named from
+# $(TCTISH_BUNDLE_ID), which Xcode substitutes in a signed build and the sed below substitutes here.
+#
+# Each variant builds in a separate folder, so building one leaves the other's IPA in place.
+IPA_BUILD      = build-ipa$(if $(filter on,$(TUNNEL)),-tunnel)
+IPA_ARCHIVE    = $(IPA_BUILD)/$(APP_SCHEME).xcarchive
+IPA_APP        = $(IPA_ARCHIVE)/Products/Applications/$(APP_SCHEME).app
+IPA_TUNNEL     = $(IPA_APP)/PlugIns/Tunnel.appex
 IPA_BUNDLE_ID := io.ara.tctiSH
+APP_ENTITLEMENTS = tctiSH/$(APP_SCHEME).entitlements
 
 .PHONY: ipa
-ipa: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build an ad hoc signed build-ipa/tctiSH.ipa for sideloading (takes GUEST like build)
+ipa: $(APP_PROJECT) $(QEMU_LIBRARY) $(STIKJIT_FRAMEWORK) $(GUEST_IMAGES) ## Build an ad hoc signed build-ipa/tctiSH.ipa for sideloading (takes GUEST like build; TUNNEL=on makes build-ipa-tunnel/tctiSH-Tunnel.ipa)
 	rm -rf $(IPA_BUILD)
-	xcodebuild -project tctiSH.xcodeproj -scheme tctiSH -destination 'generic/platform=iOS' \
+	xcodebuild -project tctiSH.xcodeproj -scheme $(APP_SCHEME) -destination 'generic/platform=iOS' \
 		-skipPackagePluginValidation -archivePath $(IPA_ARCHIVE) \
 		CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= AD_HOC_CODE_SIGNING_ALLOWED=YES \
 		PROVISIONING_PROFILE_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= \
 		TCTISH_BUNDLE_ID=$(IPA_BUNDLE_ID) archive
-	cp tctiSH/tctiSH.entitlements $(IPA_BUILD)/tctiSH.entitlements
+	sed 's/\$$(TCTISH_BUNDLE_ID)/$(IPA_BUNDLE_ID)/' $(APP_ENTITLEMENTS) > $(IPA_BUILD)/tctiSH.entitlements
 	/usr/libexec/PlistBuddy -c 'Delete :com.apple.developer.ubiquity-kvstore-identifier' \
 		-c 'Add :get-task-allow bool true' $(IPA_BUILD)/tctiSH.entitlements
+	$(if $(filter on,$(TUNNEL)),sed 's/\$$(TCTISH_BUNDLE_ID)/$(IPA_BUNDLE_ID)/' \
+		Tunnel/Tunnel.entitlements > $(IPA_BUILD)/Tunnel.entitlements)
+	$(if $(filter on,$(TUNNEL)),codesign --force --sign - --entitlements $(IPA_BUILD)/Tunnel.entitlements \
+		--generate-entitlement-der $(IPA_TUNNEL))
 	codesign --force --sign - --entitlements $(IPA_BUILD)/tctiSH.entitlements \
 		--generate-entitlement-der $(IPA_APP)
 	codesign --verify --deep --strict $(IPA_APP)
 	mkdir $(IPA_BUILD)/Payload
 	cp -R $(IPA_APP) $(IPA_BUILD)/Payload/
-	cd $(IPA_BUILD) && zip -qry tctiSH.ipa Payload
+	cd $(IPA_BUILD) && zip -qry $(APP_SCHEME).ipa Payload
+
+# -- Pairing --------------------------------------------------------------------------------------
+
+# A Classic pairing file for the device on USB, needed by Direct Connect while being something only
+# a computer can create. The device asks whether to trust this Mac. The file is written to
+# build-pairing/, readable by you alone, and nowhere else: it holds a private key, so keep it to
+# yourself. Copy it to the device, then turn on Direct Connect in tctiSH and choose it.
+#
+# The tool builds against the idevice source build_idevice.sh checks out, so it is rebuilt whenever
+# that idevice is, and --locked makes a bump that changes idevice's dependencies say so rather than
+# rewrite the lock.
+PAIRING_TOOL := utils/pairing-file/target/release/pairing-file
+PAIRING_FILE := build-pairing/classicPairingFile.plist
+
+$(PAIRING_TOOL): utils/pairing-file/Cargo.toml utils/pairing-file/Cargo.lock \
+		utils/pairing-file/src/main.rs $(IDEVICE_LIBRARY)
+	$(SHELL_WRAPPER) cargo build --release --locked --manifest-path utils/pairing-file/Cargo.toml
+	@# Cargo leaves the binary alone when only idevice's library changed; it is current all the same.
+	touch $@
+
+.PHONY: pairing-file
+pairing-file: $(PAIRING_TOOL) ## Make a Classic pairing file for the device on USB, for Direct Connect (UDID= to choose one)
+	$(PAIRING_TOOL) $(PAIRING_FILE) $(UDID)
 
 .PHONY: tctictl
 tctictl: $(TCTICTL_BINARY) ## Build the guest-side tctictl, which `make guest` consumes
@@ -421,6 +466,7 @@ format-c: ## Format the C and Objective-C sources
 format-rust: ## Format the Rust sources
 	@$(SHELL_WRAPPER) python3 $(COMMENT_REFLOW) $(REFLOW_FLAGS) $(RUST_SOURCES)
 	$(SHELL_WRAPPER) cargo fmt --manifest-path utils/tctictl/Cargo.toml --all
+	$(SHELL_WRAPPER) rustfmt utils/pairing-file/src/main.rs
 
 .PHONY: format-shell
 format-shell: ## Format the shell scripts
@@ -462,6 +508,8 @@ format-check-c: ## Check C and Objective-C formatting without changing files
 format-check-rust: ## Check Rust formatting without changing files
 	@$(SHELL_WRAPPER) python3 $(COMMENT_REFLOW) $(REFLOW_FLAGS) --check $(RUST_SOURCES)
 	$(SHELL_WRAPPER) cargo fmt --manifest-path utils/tctictl/Cargo.toml --all --check
+	@# rustfmt directly, as cargo needs the pairing tool's idevice source, which CI's lint has not.
+	$(SHELL_WRAPPER) rustfmt --check utils/pairing-file/src/main.rs
 
 .PHONY: format-check-shell
 format-check-shell: ## Check shell formatting without changing files
@@ -496,18 +544,39 @@ check-images: ## Check the checked-in guest images are what their inputs build, 
 	exit $$status
 
 .PHONY: lint
-lint: format-check clippy ## Run all the linting tasks
+lint: format-check clippy check-entitlements check-intents ## Run all the linting tasks
+
+# Every Shortcuts action must honor Let Shortcuts Run Actions, which only works if each one calls the
+# check itself. This fails the lint for one that doesn't, rather than let it run unnoticed.
+.PHONY: check-intents
+check-intents: ## Check every Shortcuts action checks Let Shortcuts Run Actions first
+	@$(SHELL_WRAPPER) python3 utils/check-intents/check_intents.py $(SWIFT_SOURCES)
+
+# tctiSH-Tunnel's entitlements must be tctiSH's plus the tunnel extension's. Nothing would notice a
+# key added to one and not the other until that variant failed at runtime.
+.PHONY: check-entitlements
+check-entitlements: ## Check tctiSH-Tunnel's entitlements are tctiSH's plus the tunnel's
+	@$(SHELL_WRAPPER) python3 -c 'import plistlib, sys; \
+		app, tunnel_app, tunnel = (plistlib.load(open(path, "rb")) for path in sys.argv[1:]); \
+		added = {"com.apple.developer.networking.networkextension": ["packet-tunnel-provider"], \
+			"com.apple.security.application-groups": ["group.$$(TCTISH_BUNDLE_ID)"]}; \
+		sys.exit(None if tunnel_app == {**app, **added} and tunnel == added else \
+			"tctiSH-Tunnel.entitlements must be tctiSH.entitlements plus Tunnel.entitlements")' \
+		tctiSH/tctiSH.entitlements tctiSH/tctiSH-Tunnel.entitlements Tunnel/Tunnel.entitlements
 
 # -- Cleaning -------------------------------------------------------------------------------------
 
 .PHONY: clean-app
 clean-app: ## Remove the app's build output
 	[ ! -e $(APP_PROJECT) ] || xcodebuild -project tctiSH.xcodeproj -scheme tctiSH clean
-	rm -rf $(IPA_BUILD)
+	@# A project generated before the tunnel variant existed has no scheme for it.
+	-[ ! -e $(APP_PROJECT) ] || xcodebuild -project tctiSH.xcodeproj -scheme tctiSH-Tunnel clean
+	rm -rf build-ipa build-ipa-tunnel
 
 .PHONY: clean-rust
-clean-rust: ## Remove tctictl's build output
+clean-rust: ## Remove the Rust tools' build output (never build-pairing/'s files)
 	$(SHELL_WRAPPER) cargo clean --manifest-path utils/tctictl/Cargo.toml
+	rm -rf utils/pairing-file/target
 
 .PHONY: clean-stikjit
 clean-stikjit: ## Remove the StikJIT framework, its archive and the patched source copy

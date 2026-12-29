@@ -39,8 +39,16 @@ settingGroups:
     MARKETING_VERSION: "1.0"
     SKIP_INSTALL: YES
 
-targets:
-  tctiSH:
+# The app is built in two variants:
+#
+# - tctiSH: The standard version of the app.
+# - tctiSH-Tunnel: The same as tctiSH, except that it adds the bundled loopback tunnel. Signing this
+#   requires the Network Extensions capability which is only available to a paid developer account.
+#
+# By default, `make build` and `make ipa` build a variant without the tunnel unless passed the
+# TUNNEL=on argument.
+targetTemplates:
+  App:
     type: application
     platform: iOS
     sources:
@@ -135,6 +143,27 @@ targets:
         Debug:
           OTHER_CFLAGS: -DDEBUG_QEMU
 
+targets:
+  tctiSH:
+    templates: [App]
+
+  tctiSH-Tunnel:
+    templates: [App]
+    sources:
+      - path: TunnelShared
+        type: syncedFolder
+    dependencies:
+      - target: Tunnel
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: tctiSH/tctiSH-Tunnel.entitlements
+        # A separate product name, so that building one variant after the other leaves no stray
+        # tunnel in the wrong bundle. The module name stays tctiSH, which the storyboards use.
+        PRODUCT_NAME: tctiSH-Tunnel
+        PRODUCT_MODULE_NAME: tctiSH
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TCTISH_TUNNEL
+
   JITHelper:
     type: app-extension
     platform: iOS
@@ -187,3 +216,21 @@ targets:
         INFOPLIST_FILE: ThemeThumbnail/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Theme Thumbnail
         PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID).ThemeThumbnail
+
+  Tunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Tunnel
+        type: syncedFolder
+      - path: TunnelShared
+        type: syncedFolder
+    dependencies:
+      - sdk: NetworkExtension.framework
+    settings:
+      groups: [extension]
+      base:
+        CODE_SIGN_ENTITLEMENTS: Tunnel/Tunnel.entitlements
+        INFOPLIST_FILE: Tunnel/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: tctiSH Loopback
+        PRODUCT_BUNDLE_IDENTIFIER: $(TCTISH_BUNDLE_ID).Tunnel

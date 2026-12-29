@@ -216,8 +216,9 @@ enum TunnelProbe {
     /// Probes the loopback and reports what happened to the log.
     ///
     /// The gate in front of anything that needs the loopback: JIT enablement at
-    /// launch, and removing DDIs from the debug tools. Both give up on an
-    /// unavailable result rather than wait for StikJIT to fail more obscurely.
+    /// launch, removing DDIs from the debug tools, and the Get JIT Route
+    /// action. Each gives up on an unavailable result rather than wait for
+    /// StikJIT to fail more obscurely.
     @discardableResult
     static func probeAndReport() -> TunnelProbeResult {
         let tunnels = activeTunnelInterfaces()
@@ -234,7 +235,17 @@ enum TunnelProbe {
         // loopback is up but not answering; if not, it means there is no loopback.
         let loopbackIdentified: Bool
 
-        if let pinned = pinnedInterfaceAddress {
+        // The bundled tunnel, when it's up, is the loopback whatever is pinned: it's tctiSH's, so
+        // whoever turned it on meant it for JIT.
+        #if TCTISH_TUNNEL
+            let bundledIsUp = tunnels.contains { $0.address == BundledTunnel.interfaceAddress }
+            let overridesPin =
+                bundledIsUp && pinnedInterfaceAddress != BundledTunnel.interfaceAddress
+        #else
+            let overridesPin = false
+        #endif
+
+        if let pinned = pinnedInterfaceAddress, !overridesPin {
             // Pinned in Settings: with that tunnel down there is no loopback, so don't wait on the
             // probe. Matched against every tunnel, as pinning one is a deliberate choice.
             guard tunnels.contains(where: { $0.address == pinned }) else {
@@ -243,7 +254,9 @@ enum TunnelProbe {
             }
             loopbackIdentified = true
         } else {
-            if AppSetting.loopbackPinned.bool {
+            if overridesPin, let pinned = pinnedInterfaceAddress {
+                Log.network.note("tunnel: bundled tunnel is up, so ignoring the pin on \(pinned)")
+            } else if AppSetting.loopbackPinned.bool {
                 Log.network.note(
                     "tunnel: pinned address isn't an IPv4 address, so using any tunnel")
             }
